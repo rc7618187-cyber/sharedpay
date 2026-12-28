@@ -3719,8 +3719,10 @@ class SharePayBrandingTests(TestCase):
 
 class VercelReadinessTests(TestCase):
     def test_vercel_wsgi_json_and_cron_security(self):
+        import os
         from pathlib import Path
         from django.conf import settings
+        from config import settings as project_settings
         from api.wsgi import app as vercel_app
 
         self.assertIsNotNone(vercel_app)
@@ -3732,6 +3734,20 @@ class VercelReadinessTests(TestCase):
         vercel_cfg = json.loads((Path(settings.BASE_DIR) / 'vercel.json').read_text(encoding='utf-8'))
         self.assertNotIn('rewrites', vercel_cfg)
         self.assertEqual(vercel_cfg['crons'][0]['path'], '/api/cron/process-recurring/')
+        self.assertEqual(
+            (Path(settings.BASE_DIR) / '.python-version').read_text(encoding='utf-8').strip(),
+            '3.12',
+        )
+        self.assertEqual(project_settings._env('SHAREPAY_TEST_MISSING', 'INFO'), 'INFO')
+        prev_log_env = os.environ.get('SHAREPAY_TEST_TRIM')
+        try:
+            os.environ['SHAREPAY_TEST_TRIM'] = '\tINFO '
+            self.assertEqual(project_settings._env('SHAREPAY_TEST_TRIM', 'WARNING'), 'INFO')
+        finally:
+            if prev_log_env is None:
+                os.environ.pop('SHAREPAY_TEST_TRIM', None)
+            else:
+                os.environ['SHAREPAY_TEST_TRIM'] = prev_log_env
 
         cron_url = reverse('core:api-cron-process-recurring')
         # Unauthenticated / missing CRON_SECRET rejected with 403

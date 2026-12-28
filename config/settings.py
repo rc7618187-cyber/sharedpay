@@ -22,38 +22,55 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Load environment variables from .env file if present
 load_dotenv(BASE_DIR / '.env')
 
-IS_SERVERLESS = bool(os.getenv('VERCEL') or os.getenv('AWS_LAMBDA_FUNCTION_NAME'))
-CRON_SECRET = os.getenv('CRON_SECRET', '')
+
+def _env(key, default=''):
+    """Read an environment variable trimmed of accidental copy-paste whitespace."""
+    val = os.getenv(key)
+    return val.strip() if val is not None else default
+
+
+def _env_bool(key, default=False):
+    val = _env(key, 'True' if default else 'False').lower()
+    return val in ('true', '1', 'yes')
+
+
+def _env_int(key, default=0):
+    val = _env(key, '')
+    return int(val) if val else default
+
+
+IS_SERVERLESS = bool(_env('VERCEL') or _env('AWS_LAMBDA_FUNCTION_NAME'))
+CRON_SECRET = _env('CRON_SECRET', '')
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv(
+SECRET_KEY = _env(
     'SECRET_KEY',
     'django-insecure-kd!+w@(ykf%1-g^vik)vna%ats28&p8w@#4ce&h-@im7!zczym',
-)
+) or 'django-insecure-kd!+w@(ykf%1-g^vik)vna%ats28&p8w@#4ce&h-@im7!zczym'
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
+DEBUG = _env_bool('DEBUG', True)
 
 ALLOWED_HOSTS = [
     host.strip()
-    for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+    for host in _env('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
     if host.strip()
 ]
-if os.getenv('VERCEL'):
-    for _vercel_host in ('.vercel.app', os.getenv('VERCEL_URL', '')):
+if _env('VERCEL'):
+    for _vercel_host in ('.vercel.app', _env('VERCEL_URL', '')):
         if _vercel_host and _vercel_host not in ALLOWED_HOSTS:
             ALLOWED_HOSTS.append(_vercel_host)
 
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
-    for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',')
+    for origin in _env('CSRF_TRUSTED_ORIGINS', '').split(',')
     if origin.strip()
 ]
-if os.getenv('VERCEL') and 'https://*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
+if _env('VERCEL') and 'https://*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
 
 
@@ -106,15 +123,15 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 _DB_OPTIONS = {}
-if os.getenv('DB_SSLMODE'):
-    _DB_OPTIONS['sslmode'] = os.getenv('DB_SSLMODE')
+if _env('DB_SSLMODE'):
+    _DB_OPTIONS['sslmode'] = _env('DB_SSLMODE')
 
 _DATABASE_URL = (
-    os.getenv('DATABASE_URL')
-    or os.getenv('POSTGRES_URL')
-    or os.getenv('POSTGRES_URL_NON_POOLING')
+    _env('DATABASE_URL')
+    or _env('POSTGRES_URL')
+    or _env('POSTGRES_URL_NON_POOLING')
     or ''
-).strip()
+)
 if _DATABASE_URL:
     _parsed_db = urlparse(_DATABASE_URL)
     _query_ssl = parse_qs(_parsed_db.query).get('sslmode', [])
@@ -128,7 +145,7 @@ if _DATABASE_URL:
             'PASSWORD': unquote(_parsed_db.password or ''),
             'HOST': _parsed_db.hostname or 'localhost',
             'PORT': str(_parsed_db.port or '5432'),
-            'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '60')),
+            'CONN_MAX_AGE': _env_int('DB_CONN_MAX_AGE', 60),
             'CONN_HEALTH_CHECKS': True,
             'OPTIONS': _DB_OPTIONS,
         }
@@ -137,12 +154,12 @@ else:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': os.getenv('DB_NAME', 'shared_account_db'),
-            'USER': os.getenv('DB_USER', 'postgres'),
-            'PASSWORD': os.getenv('DB_PASSWORD', 'postgres'),
-            'HOST': os.getenv('DB_HOST', 'localhost'),
-            'PORT': os.getenv('DB_PORT', '5432'),
-            'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '60')),
+            'NAME': _env('DB_NAME', 'shared_account_db'),
+            'USER': _env('DB_USER', 'postgres'),
+            'PASSWORD': _env('DB_PASSWORD', 'postgres'),
+            'HOST': _env('DB_HOST', 'localhost'),
+            'PORT': _env('DB_PORT', '5432'),
+            'CONN_MAX_AGE': _env_int('DB_CONN_MAX_AGE', 60),
             'CONN_HEALTH_CHECKS': True,
             'OPTIONS': _DB_OPTIONS,
         }
@@ -163,20 +180,18 @@ LOGIN_REDIRECT_URL = 'core:user-dashboard'
 LOGOUT_REDIRECT_URL = 'core:login'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
-SESSION_COOKIE_SECURE = os.getenv('SESSION_COOKIE_SECURE', 'False').lower() in ('true', '1', 'yes')
+SESSION_COOKIE_SECURE = _env_bool('SESSION_COOKIE_SECURE', False)
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = 'Lax'
-CSRF_COOKIE_SECURE = os.getenv('CSRF_COOKIE_SECURE', 'False').lower() in ('true', '1', 'yes')
+CSRF_COOKIE_SECURE = _env_bool('CSRF_COOKIE_SECURE', False)
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = 'same-origin'
 X_FRAME_OPTIONS = 'DENY'
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
-SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', 'False').lower() in ('true', '1', 'yes')
-SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '0'))
-SECURE_HSTS_INCLUDE_SUBDOMAINS = (
-    os.getenv('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'False').lower() in ('true', '1', 'yes')
-)
-SECURE_HSTS_PRELOAD = os.getenv('SECURE_HSTS_PRELOAD', 'False').lower() in ('true', '1', 'yes')
+SECURE_SSL_REDIRECT = _env_bool('SECURE_SSL_REDIRECT', False)
+SECURE_HSTS_SECONDS = _env_int('SECURE_HSTS_SECONDS', 0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', False)
+SECURE_HSTS_PRELOAD = _env_bool('SECURE_HSTS_PRELOAD', False)
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 14  # 14 days when remember_me is checked
 SESSION_SAVE_EVERY_REQUEST = True
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24  # 24 hours for reset & verification tokens
@@ -262,10 +277,10 @@ REST_FRAMEWORK = {
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-DEFAULT_FROM_EMAIL = os.getenv(
+DEFAULT_FROM_EMAIL = _env(
     'DEFAULT_FROM_EMAIL',
     'SharePay Security <no-reply@sharepay.local>',
-)
+) or 'SharePay Security <no-reply@sharepay.local>'
 
 APP_NAME = 'SharePay'
 APP_TAGLINE = 'Share Money. Manage Together.'
@@ -275,19 +290,19 @@ _DEFAULT_EMAIL_BACKEND = (
     if DEBUG
     else 'django.core.mail.backends.smtp.EmailBackend'
 )
-_EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', _DEFAULT_EMAIL_BACKEND)
+_EMAIL_BACKEND = _env('EMAIL_BACKEND', _DEFAULT_EMAIL_BACKEND) or _DEFAULT_EMAIL_BACKEND
 
 if _EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend':
     MAILERS = {
         'default': {
             'BACKEND': _EMAIL_BACKEND,
-            'HOST': os.getenv('EMAIL_HOST', 'localhost'),
-            'PORT': int(os.getenv('EMAIL_PORT', '587')),
-            'USER': os.getenv('EMAIL_HOST_USER', ''),
-            'PASSWORD': os.getenv('EMAIL_HOST_PASSWORD', ''),
-            'USE_TLS': os.getenv('EMAIL_USE_TLS', 'True').lower() in ('true', '1', 'yes'),
-            'USE_SSL': os.getenv('EMAIL_USE_SSL', 'False').lower() in ('true', '1', 'yes'),
-            'TIMEOUT': int(os.getenv('EMAIL_TIMEOUT', '10')),
+            'HOST': _env('EMAIL_HOST', 'localhost') or 'localhost',
+            'PORT': _env_int('EMAIL_PORT', 587),
+            'USER': _env('EMAIL_HOST_USER', ''),
+            'PASSWORD': _env('EMAIL_HOST_PASSWORD', ''),
+            'USE_TLS': _env_bool('EMAIL_USE_TLS', True),
+            'USE_SSL': _env_bool('EMAIL_USE_SSL', False),
+            'TIMEOUT': _env_int('EMAIL_TIMEOUT', 10),
         },
     }
 else:
@@ -298,29 +313,25 @@ else:
     }
 
 # Background scheduling (Celery & Celery Beat)
-CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'memory://')
-CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', 'cache+memory://')
+CELERY_BROKER_URL = _env('CELERY_BROKER_URL', 'memory://') or 'memory://'
+CELERY_RESULT_BACKEND = _env('CELERY_RESULT_BACKEND', 'cache+memory://') or 'cache+memory://'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_RESULT_SERIALIZER = 'json'
-CELERY_TASK_ALWAYS_EAGER = (
-    os.getenv('CELERY_TASK_ALWAYS_EAGER', 'True').lower() in ('true', '1', 'yes')
-)
+CELERY_TASK_ALWAYS_EAGER = _env_bool('CELERY_TASK_ALWAYS_EAGER', True)
 CELERY_TASK_EAGER_PROPAGATES = True
 
 # Compliance Guard: Keep Demo Money active & Real-Money Rails disabled until legal/regulatory approval
-DEMO_MONEY_ONLY = os.getenv('DEMO_MONEY_ONLY', 'True').lower() in ('true', '1', 'yes')
-REAL_MONEY_PAYMENTS_ENABLED = (
-    os.getenv('REAL_MONEY_PAYMENTS_ENABLED', 'False').lower() in ('true', '1', 'yes')
-)
+DEMO_MONEY_ONLY = _env_bool('DEMO_MONEY_ONLY', True)
+REAL_MONEY_PAYMENTS_ENABLED = _env_bool('REAL_MONEY_PAYMENTS_ENABLED', False)
 if REAL_MONEY_PAYMENTS_ENABLED or not DEMO_MONEY_ONLY:
     raise ImproperlyConfigured(
         'Real-money payment processing is disabled until all legal, regulatory, and licensing arrangements are completed.'
     )
 
 # Application & Error Logging (console-only on read-only serverless filesystems like Vercel)
-LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO').upper()
+LOG_LEVEL = (_env('LOG_LEVEL', 'INFO') or 'INFO').upper()
 
 _LOG_HANDLERS = {
     'console': {
