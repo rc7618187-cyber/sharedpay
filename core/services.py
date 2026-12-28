@@ -2957,12 +2957,24 @@ def get_group_analytics_report(*, group, user, report_month=None, require_admin=
         .annotate(total=Sum('amount'))
     }
 
+    member_count = max(1, len(active_memberships))
+    equal_expense_share = (
+        wallet_summary['total_expenses'] / Decimal(member_count)
+    ).quantize(Decimal('0.0001'))
+
     member_breakdown = []
     for m in active_memberships:
         total_c = contrib_by_user.get(m.user_id, Decimal('0.0000'))
         total_e = expense_by_user.get(m.user_id, Decimal('0.0000'))
         month_c = month_contrib_by_user.get(m.user_id, Decimal('0.0000'))
         month_e = month_expense_by_user.get(m.user_id, Decimal('0.0000'))
+        split_bal = (total_c - equal_expense_share).quantize(Decimal('0.0001'))
+        if split_bal > Decimal('0.0000'):
+            split_status = 'Ahead'
+        elif split_bal < Decimal('0.0000'):
+            split_status = 'Owes Pool'
+        else:
+            split_status = 'Even'
         display_name = m.user.profile.full_name if hasattr(m.user, 'profile') and m.user.profile.full_name else m.user.email
         member_breakdown.append(
             {
@@ -2975,6 +2987,9 @@ def get_group_analytics_report(*, group, user, report_month=None, require_admin=
                 'month_contributions': month_c,
                 'month_expenses': month_e,
                 'net': total_c - total_e,
+                'fair_share': equal_expense_share,
+                'split_balance': split_bal,
+                'split_status': split_status,
             }
         )
 
@@ -3123,6 +3138,7 @@ def get_group_analytics_report(*, group, user, report_month=None, require_admin=
         'reserved_balance': wallet_summary['reserved_balance'],
         'pending_balance': wallet_summary['pending_balance'],
         'wallet_balance': wallet_summary['wallet_balance'],
+        'fair_share_per_member': equal_expense_share,
         'member_breakdown': member_breakdown,
         'monthly_series': monthly_series,
         'expense_categories': expense_categories,

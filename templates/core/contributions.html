@@ -11,8 +11,8 @@
     <div class="row align-items-center g-3">
         <div class="col-lg-6">
             <form method="get" action="{% url 'core:contributions' %}" class="d-flex align-items-center gap-2 flex-wrap">
-                <label class="small fw-semibold text-muted mb-0">Active Group:</label>
-                <select name="group" class="form-select form-select-sm w-auto fw-bold" onchange="this.form.submit()">
+                <label for="contribGroupSelect" class="small fw-semibold text-muted mb-0">Active Group:</label>
+                <select id="contribGroupSelect" name="group" class="form-select form-select-sm w-auto fw-bold" data-auto-submit="true">
                     {% for m in memberships %}
                         <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>
                             {{ m.group.name }} ({{ m.group.currency }})
@@ -199,7 +199,7 @@
         </div>
         <form method="get" action="{% url 'core:contributions' %}" class="d-flex gap-2 align-items-center">
             <input type="hidden" name="group" value="{{ active_group.id }}">
-            <select name="status" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+            <select id="contribStatusFilter" name="status" class="form-select form-select-sm w-auto" aria-label="Filter contributions by status" data-auto-submit="true">
                 <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All Statuses</option>
                 <option value="PENDING_APPROVAL" {% if status_filter == 'PENDING_APPROVAL' %}selected{% endif %}>Pending Approval</option>
                 <option value="PENDING" {% if status_filter == 'PENDING' %}selected{% endif %}>Pending Settlement (ACH)</option>

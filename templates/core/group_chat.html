@@ -10,7 +10,7 @@
         <div class="sv-card p-3 p-md-4 d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3">
             <form method="get" class="d-flex align-items-center gap-2 flex-wrap">
                 <label for="chatGroupSelect" class="form-label mb-0 fw-semibold">Shared Account:</label>
-                <select id="chatGroupSelect" name="group" class="form-select" style="min-width: 240px;" onchange="this.form.submit()">
+                <select id="chatGroupSelect" name="group" class="form-select" style="min-width: 240px;" data-auto-submit="true">
                     {% for m in memberships %}
                         <option value="{{ m.group.id }}" {% if active_group and m.group.id == active_group.id %}selected{% endif %}>{{ m.group.name }} ({{ m.role }})</option>
                     {% empty %}
@@ -108,7 +108,7 @@
 
 {% block extra_js %}
 {% if active_group %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (() => {
     const btn = document.getElementById("refreshChatBtn");
     const box = document.getElementById("chatMessagesContainer");

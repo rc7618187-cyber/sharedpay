@@ -106,7 +106,7 @@ from .services import (
     update_member_role,
     update_recurring_payment_status,
 )
-from .mfa import generate_mfa_secret, get_totp_uri, verify_totp_code
+from .mfa import build_totp_qr_svg, generate_mfa_secret, get_totp_uri, verify_totp_code
 from .tokens import email_verification_token
 
 
@@ -2472,6 +2472,7 @@ def _render_profile_management(request, target_user, redirect_url):
         if is_self and target_user.mfa_enabled and target_user.mfa_secret
         else ''
     )
+    mfa_qr_svg = build_totp_qr_svg(mfa_uri) if mfa_uri else ''
 
     return render(
         request,
@@ -2486,6 +2487,7 @@ def _render_profile_management(request, target_user, redirect_url):
             'password_form': password_form,
             'mfa_secret_display': target_user.mfa_secret if (is_self and target_user.mfa_enabled) else '',
             'mfa_uri': mfa_uri,
+            'mfa_qr_svg': mfa_qr_svg,
         },
     )
 

@@ -4490,3 +4490,75 @@ class FeatureBacklogVerificationTests(TestCase):
         self.assertEqual(src.wallet.available_balance, Decimal('350.0000'))
         self.assertEqual(dst.wallet.available_balance, Decimal('150.0000'))
         self.assertEqual(self.client.get(reverse('core:api-transfers')).status_code, 200)
+
+    def test_csp_security_headers_and_totp_qr_svg_rendered(self):
+        from core.mfa import generate_mfa_secret
+
+        login_res = self.client.get(reverse('core:login'))
+        self.assertEqual(login_res.status_code, 200)
+        csp = login_res.get('Content-Security-Policy', '')
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("frame-ancestors 'none'", csp)
+        self.assertIn("'nonce-", csp)
+        self.assertEqual(
+            login_res.get('Permissions-Policy'),
+            'camera=(), microphone=(), geolocation=()',
+        )
+
+        # Register page inline script must carry the exact response CSP nonce
+        reg_res = self.client.get(reverse('core:register'))
+        reg_csp = reg_res.get('Content-Security-Policy', '')
+        nonce_val = reg_csp.split("'nonce-")[1].split("'")[0]
+        self.assertContains(reg_res, f'<script nonce="{nonce_val}">')
+
+        # Enrolled MFA user sees scannable SVG QR code in /profile/
+        self.owner.mfa_enabled = True
+        self.owner.mfa_secret = generate_mfa_secret()
+        self.owner.save(update_fields=['mfa_enabled', 'mfa_secret'])
+        self.client.force_login(self.owner)
+        prof_res = self.client.get(reverse('core:profile'))
+        self.assertEqual(prof_res.status_code, 200)
+        self.assertContains(prof_res, 'id="mfaQrContainer"')
+        self.assertContains(prof_res, 'SharePay Two-Factor Authenticator QR Code')
+
+    def test_analytics_fair_share_expense_splitting_summary(self):
+        from core.services import deposit_to_group_wallet, submit_payment_request
+
+        group = create_group_with_wallet(
+            owner=self.owner,
+            name='Fair Split Pool',
+            auto_approve_limit=Decimal('500.0000'),
+        )
+        join_group_by_code(invitation_code=group.invitation_code, user=self.member)
+        deposit_to_group_wallet(
+            group=group, user=self.owner, amount='300.00', idempotency_key='fs-dep-1'
+        )
+        deposit_to_group_wallet(
+            group=group, user=self.member, amount='100.00', idempotency_key='fs-dep-2'
+        )
+        submit_payment_request(
+            group=group,
+            user=self.owner,
+            amount='200.00',
+            recipient_name='Fiber Co',
+            payment_reason='INTERNET',
+            reason='Shared fiber internet',
+            idempotency_key='fs-pay-1',
+        )
+
+        self.client.force_login(self.owner)
+        html_res = self.client.get(f"{reverse('core:analytics')}?group={group.id}")
+        self.assertEqual(html_res.status_code, 200)
+        self.assertContains(html_res, 'Equal expense share per active member')
+        self.assertContains(html_res, '100.00 USD')
+        self.assertContains(html_res, 'Ahead')
+
+        api_res = self.client.get(reverse('core:api-group-analytics', kwargs={'group_id': group.id}))
+        self.assertEqual(api_res.status_code, 200)
+        payload = api_res.json()
+        self.assertEqual(payload['fair_share_per_member'], '100.0000')
+        by_email = {row['email']: row for row in payload['member_breakdown']}
+        self.assertEqual(by_email[self.owner.email]['split_balance'], '200.0000')
+        self.assertEqual(by_email[self.owner.email]['split_status'], 'Ahead')
+        self.assertEqual(by_email[self.member.email]['split_balance'], '0.0000')
+        self.assertEqual(by_email[self.member.email]['split_status'], 'Even')

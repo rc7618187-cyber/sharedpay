@@ -127,7 +127,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 document.addEventListener("DOMContentLoaded", () => {
     const pwdInput = document.getElementById("regPassword");
     const confirmInput = document.getElementById("regConfirmPassword");

@@ -223,7 +223,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 document.addEventListener("DOMContentLoaded", () => {
     const auditSearch = document.getElementById("auditSearchInput");
     const auditBody = document.getElementById("adminAuditBody");

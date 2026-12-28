@@ -130,6 +130,16 @@
         });
     }
 
+    function initAutoSubmitSelects() {
+        document.querySelectorAll('select[data-auto-submit="true"]').forEach((sel) => {
+            sel.addEventListener("change", () => {
+                if (sel.form) {
+                    sel.form.submit();
+                }
+            });
+        });
+    }
+
     function showLoading() {
         const overlay = document.getElementById("spLoadingOverlay");
         if (overlay) {
@@ -161,6 +171,7 @@
         hideLoading();
         initPasswordToggles();
         initCopyButtons();
+        initAutoSubmitSelects();
         document.querySelectorAll("form").forEach((form) => {
             form.addEventListener("submit", (event) => {
                 if (form.classList.contains("needs-validation") && form.checkValidity && !form.checkValidity()) {

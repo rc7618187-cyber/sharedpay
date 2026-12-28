@@ -1,11 +1,14 @@
 import base64
 import hashlib
 import hmac
+import io
 import secrets
 import struct
 import time
 from urllib.parse import quote
 
+import qrcode
+import qrcode.image.svg
 from django.core.cache import cache
 
 
@@ -18,6 +21,33 @@ def get_totp_uri(user, secret, issuer='SharePay'):
     """Build a standard otpauth:// provisioning URI for authenticator apps."""
     label = quote(f'{issuer}:{user.email}')
     return f'otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}&digits=6&period=30'
+
+
+def build_totp_qr_svg(uri):
+    """Render an accessible scannable inline SVG QR code for an otpauth:// URI."""
+    if not uri:
+        return ''
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(uri)
+    qr.make(fit=True)
+    img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    svg_text = buf.getvalue().decode('utf-8')
+    # Strip XML declaration so SVG embeds cleanly in HTML5 documents
+    if svg_text.startswith('<?xml'):
+        svg_text = svg_text.split('?>', 1)[-1].strip()
+    svg_text = svg_text.replace(
+        '<svg ',
+        '<svg role="img" aria-label="SharePay Two-Factor Authenticator QR Code" class="img-fluid rounded border bg-white p-2" style="max-width: 176px; height: auto;" ',
+        1,
+    )
+    return svg_text
 
 
 def totp_code_for_timestamp(secret, for_time=None, step_seconds=30, digits=6):

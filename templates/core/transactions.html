@@ -233,7 +233,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 document.addEventListener("DOMContentLoaded", () => {
     const tbody = document.getElementById("transactionsBody");
     const detailModal = new bootstrap.Modal(document.getElementById("txDetailModal"));

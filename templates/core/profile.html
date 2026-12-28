@@ -174,13 +174,20 @@
                 <span class="badge badge-soft-success">TOTP Enabled</span>
             </div>
 
-            <div class="p-3 bg-light rounded-3 mb-3">
-                <div class="small text-muted mb-1">Manual Setup Key (Base32 Secret):</div>
-                <code class="fs-6 fw-bold user-select-all" id="mfaSecretValue">{{ mfa_secret_display }}</code>
-                {% if mfa_uri %}
-                    <div class="small text-muted mt-2 mb-1">Provisioning URI:</div>
-                    <input type="text" class="form-control form-control-sm font-monospace" value="{{ mfa_uri }}" readonly aria-label="TOTP Provisioning URI">
+            <div class="p-3 bg-light rounded-3 mb-3 d-flex flex-column flex-sm-row align-items-sm-center gap-3">
+                {% if mfa_qr_svg %}
+                    <div class="flex-shrink-0 text-center" id="mfaQrContainer">
+                        {{ mfa_qr_svg|safe }}
+                    </div>
                 {% endif %}
+                <div class="flex-grow-1 min-w-0">
+                    <div class="small text-muted mb-1">Manual Setup Key (Base32 Secret):</div>
+                    <code class="fs-6 fw-bold user-select-all text-break" id="mfaSecretValue">{{ mfa_secret_display }}</code>
+                    {% if mfa_uri %}
+                        <div class="small text-muted mt-2 mb-1">Provisioning URI:</div>
+                        <input type="text" class="form-control form-control-sm font-monospace" value="{{ mfa_uri }}" readonly aria-label="TOTP Provisioning URI">
+                    {% endif %}
+                </div>
             </div>
 
             <div class="row g-3 align-items-end">

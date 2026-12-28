@@ -2,7 +2,7 @@
 
 {% block title %}Group Dashboard | SharePay{% endblock %}
 {% block page_heading %}Group Dashboard{% endblock %}
-{% block page_subheading %}Manage group invitation codes, 10–20 member capacity, single Group Administrator, and role permissions{% endblock %}
+{% block page_subheading %}Manage group invitation codes, 2–10 member capacity, single Group Administrator, and role permissions{% endblock %}
 
 {% block workspace_content %}
 {% if active_group %}
@@ -11,7 +11,7 @@
     <div class="row align-items-center g-3">
         <div class="col-lg-6">
             <form method="get" action="{% url 'core:group-dashboard' %}" class="d-flex align-items-center gap-3 flex-wrap">
-                <select name="group" class="form-select w-auto fw-bold" onchange="this.form.submit()">
+                <select id="groupDashSwitcher" name="group" class="form-select w-auto fw-bold" aria-label="Active shared group" data-auto-submit="true">
                     {% for m in memberships %}
                         <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>
                             {{ m.group.name }} ({{ m.group.currency }})
@@ -86,7 +86,7 @@
     <div class="col-md-4">
         <div class="sv-card p-3 h-100">
             <div class="d-flex justify-content-between">
-                <small class="text-muted">Group Capacity (10–20 Members)</small>
+                <small class="text-muted">Group Capacity (2–10 Members)</small>
                 <small class="fw-bold tabular-nums">{{ member_rows|length }} / {{ active_group.max_members }}</small>
             </div>
             <div class="h3 fw-bold tabular-nums mt-1 mb-2">{{ member_rows|length }} Active</div>
@@ -296,7 +296,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 document.addEventListener("DOMContentLoaded", () => {
     const roleFilter = document.getElementById("memberRoleFilter");
     const tbody = document.getElementById("memberTableBody");

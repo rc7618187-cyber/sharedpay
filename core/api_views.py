@@ -857,6 +857,7 @@ def api_group_analytics(request, group_id):
             'remaining_balance': f"{report['remaining_balance']:.4f}",
             'reserved_balance': f"{report['reserved_balance']:.4f}",
             'pending_balance': f"{report['pending_balance']:.4f}",
+            'fair_share_per_member': f"{report['fair_share_per_member']:.4f}",
             'selected_month_contributions': f"{report['selected_month_contributions']:.4f}",
             'selected_month_expenses': f"{report['selected_month_expenses']:.4f}",
             'member_breakdown': [
@@ -867,6 +868,8 @@ def api_group_analytics(request, group_id):
                     'month_contributions': f"{row['month_contributions']:.4f}",
                     'month_expenses': f"{row['month_expenses']:.4f}",
                     'net': f"{row['net']:.4f}",
+                    'fair_share': f"{row['fair_share']:.4f}",
+                    'split_balance': f"{row['split_balance']:.4f}",
                 }
                 for row in report['member_breakdown']
             ],

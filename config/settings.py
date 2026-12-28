@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import importlib.util
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -98,6 +99,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'core.middleware.SecurityHeadersMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -238,18 +240,41 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = Path('/tmp/sharepay_media') if IS_SERVERLESS else (BASE_DIR / 'media')
 
-STORAGES = {
-    'default': {
+_S3_BUCKET = _env('AWS_STORAGE_BUCKET_NAME', '')
+if _S3_BUCKET and importlib.util.find_spec('storages') is not None:
+    _DEFAULT_MEDIA_STORAGE = {
+        'BACKEND': 'storages.backends.s3.S3Storage',
+        'OPTIONS': {
+            'bucket_name': _S3_BUCKET,
+            'endpoint_url': _env('AWS_S3_ENDPOINT_URL', '') or None,
+            'region_name': _env('AWS_S3_REGION_NAME', '') or None,
+            'default_acl': None,
+            'querystring_auth': True,
+        },
+    }
+else:
+    _DEFAULT_MEDIA_STORAGE = {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',
-    },
+    }
+
+STORAGES = {
+    'default': _DEFAULT_MEDIA_STORAGE,
     'staticfiles': {
         'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
     },
 }
 
 # Cache (used for rate limiting, MFA replay protection & throttling)
-_REDIS_CACHE_URL = _env('REDIS_URL', '')
-if _REDIS_CACHE_URL:
+_REDIS_CACHE_URL = (
+    _env('REDIS_URL')
+    or _env('KV_URL')
+    or _env('UPSTASH_REDIS_URL')
+    or ''
+)
+if (
+    _REDIS_CACHE_URL.startswith(('redis://', 'rediss://'))
+    and importlib.util.find_spec('redis') is not None
+):
     CACHES = {
         'default': {
             'BACKEND': 'django.core.cache.backends.redis.RedisCache',

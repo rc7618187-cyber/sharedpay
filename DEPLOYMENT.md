@@ -49,6 +49,8 @@ Set the following mandatory variables in `.env`:
 - `CELERY_BROKER_URL=redis://127.0.0.1:6379/0`
 - `CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/0`
 - `CELERY_TASK_ALWAYS_EAGER=False`
+- `REDIS_URL` (or `KV_URL` / `UPSTASH_REDIS_URL`) — optional distributed Redis cache for shared rate limiting & MFA replay protection across multiple lambdas/workers
+- `AWS_STORAGE_BUCKET_NAME` (+ `AWS_S3_ENDPOINT_URL`, `AWS_S3_REGION_NAME`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` with `requirements-cloud.txt`) — optional S3 / Cloudflare R2 durable media storage
 - `DEMO_MONEY_ONLY=True`
 - `REAL_MONEY_PAYMENTS_ENABLED=False`
 

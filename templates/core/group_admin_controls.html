@@ -11,8 +11,8 @@
     <div class="row align-items-center g-3">
         <div class="col-lg-6">
             <form method="get" action="{% url 'core:group-admin-controls' %}" class="d-flex align-items-center gap-2 flex-wrap">
-                <label class="small fw-semibold text-muted mb-0">Managed Group:</label>
-                <select name="group" class="form-select form-select-sm w-auto fw-bold" onchange="this.form.submit()">
+                <label for="adminControlsGroupSelect" class="small fw-semibold text-muted mb-0">Managed Group:</label>
+                <select id="adminControlsGroupSelect" name="group" class="form-select form-select-sm w-auto fw-bold" data-auto-submit="true">
                     {% for m in admin_memberships %}
                         <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>
                             {{ m.group.name }} ({{ m.get_role_display }})

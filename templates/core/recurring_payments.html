@@ -416,7 +416,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (function () {
     const freqSelect = document.getElementById('recFrequency');
     const customGroup = document.getElementById('customIntervalGroup');
