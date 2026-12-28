@@ -78,8 +78,8 @@ jobs:
       - name: Verify pending migrations check
         run: python manage.py makemigrations --check --dry-run
 
-      - name: Run Django system checks
-        run: python manage.py check
+      - name: Run Django system and deploy checks
+        run: python manage.py check && python manage.py check --deploy
 
       - name: Apply database migrations
         run: python manage.py migrate --noinput
@@ -87,7 +87,7 @@ jobs:
       - name: Verify static files collection (WhiteNoise)
         run: python manage.py collectstatic --noinput
 
-      - name: Run full SharePay PostgreSQL test suite (35 tests)
+      - name: Run full SharePay PostgreSQL test suite
         run: python manage.py test core --verbosity=2
 
   docker:
