@@ -3953,3 +3953,154 @@ class AuditPhase2P0RegressionTests(TestCase):
                 reversal_reason='Colliding key',
                 idempotency_key='same-rev-key',
             )
+
+
+class AuditPhase2P1RegressionTests(TestCase):
+    def setUp(self):
+        self.password = 'AuditP1#2026!'
+        self.owner = User.objects.create_user(
+            username='p1_owner',
+            email='p1owner@sharepay.local',
+            password=self.password,
+            first_name='Owner',
+            last_name='P1',
+            is_email_verified=True,
+        )
+        self.member = User.objects.create_user(
+            username='p1_member',
+            email='p1member@sharepay.local',
+            password=self.password,
+            first_name='Member',
+            last_name='P1',
+            is_email_verified=True,
+        )
+
+    def test_malformed_uuid_health_disclosure_and_csv_formula_escaping(self):
+        from core.services import deposit_to_group_wallet, submit_payment_request
+
+        group = create_group_with_wallet(owner=self.owner, name='=CMD|calc')
+        deposit_to_group_wallet(
+            group=group, user=self.owner, amount='500.00', idempotency_key='p1-dep-1'
+        )
+        submit_payment_request(
+            group=group,
+            user=self.owner,
+            amount='25.00',
+            recipient_name='+SUM(A1:A2)',
+            payment_reason='GROCERIES',
+            reason='@evil formula',
+            idempotency_key='p1-pay-1',
+        )
+
+        self.client.force_login(self.owner)
+        # Malformed UUID query returns clean 403 rather than 500 ValidationError
+        bad_uuid_res = self.client.get(f"{reverse('core:group-dashboard')}?group=not-a-uuid")
+        self.assertEqual(bad_uuid_res.status_code, 403)
+
+        csv_res = self.client.get(reverse('core:export-transactions-csv'))
+        self.assertEqual(csv_res.status_code, 200)
+        body = csv_res.content.decode('utf-8')
+        self.assertIn("'=CMD|calc", body)
+        self.assertIn("'+SUM(A1:A2)", body)
+        self.assertNotIn(",=CMD|calc", body)
+        self.assertNotIn(",+SUM(A1:A2)", body)
+
+        health_res = self.client.get(reverse('core:api-health'))
+        self.assertEqual(health_res.status_code, 200)
+        payload = health_res.json()
+        self.assertNotIn('database_engine', payload)
+        self.assertNotIn('database_name', payload)
+        self.assertNotIn('database_error', payload)
+
+    def test_api_bool_coercion_reversed_spend_headroom_and_recurring_decimal(self):
+        from core.services import (
+            create_recurring_payment,
+            deposit_to_group_wallet,
+            reverse_settled_transaction,
+            submit_payment_request,
+        )
+
+        group = create_group_with_wallet(
+            owner=self.owner, name='P1 Caps Group', auto_approve_limit='200.00', daily_payout_cap='100.00'
+        )
+        member_ms = join_group_by_code(invitation_code=group.invitation_code, user=self.member)
+        deposit_to_group_wallet(
+            group=group, user=self.owner, amount='500.00', idempotency_key='p1-cap-dep'
+        )
+
+        # String "false" passed to DRF endpoint must store False (not True)
+        self.client.force_login(self.owner)
+        ctrl_res = self.client.post(
+            reverse(
+                'core:api-group-admin-member-controls',
+                kwargs={'group_id': group.id, 'membership_id': member_ms.id},
+            ),
+            data=json.dumps({'can_make_payments': 'false'}),
+            content_type='application/json',
+        )
+        self.assertEqual(ctrl_res.status_code, 200)
+        self.assertFalse(ctrl_res.json()['can_make_payments'])
+        member_ms.refresh_from_db()
+        self.assertFalse(member_ms.can_make_payments)
+
+        # Reversing a settled payment restores daily spending cap headroom
+        pr = submit_payment_request(
+            group=group,
+            user=self.owner,
+            amount='80.00',
+            recipient_name='Utility Co',
+            payment_reason='ELECTRICITY',
+            reason='First bill',
+            idempotency_key='p1-cap-pay-1',
+        )
+        reverse_settled_transaction(
+            original_tx=pr.settlement_transaction,
+            actor=self.owner,
+            reversal_reason='Entered wrong bill',
+            idempotency_key='p1-cap-rev-1',
+        )
+        pr2 = submit_payment_request(
+            group=group,
+            user=self.owner,
+            amount='80.00',
+            recipient_name='Utility Co',
+            payment_reason='ELECTRICITY',
+            reason='Corrected bill',
+            idempotency_key='p1-cap-pay-2',
+        )
+        self.assertEqual(pr2.status, PaymentRequest.Status.SETTLED)
+
+        # Invalid amount raises ValidationError cleanly in create_recurring_payment
+        with self.assertRaises(ValidationError):
+            create_recurring_payment(
+                group=group,
+                user=self.owner,
+                title='Bad Decimal',
+                recipient_or_rail='ISP',
+                amount='NaN',
+                frequency='MONTHLY',
+                start_date=timezone.localdate(),
+            )
+
+    def test_audit_log_admin_immutability_and_image_upload_validation(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from core.forms import ProfileUpdateForm
+        from core.models import AuditLog
+
+        admin_obj = site._registry[AuditLog]
+        req = RequestFactory().get('/admin/core/auditlog/')
+        req.user = self.owner
+        self.assertFalse(admin_obj.has_add_permission(req))
+        self.assertFalse(admin_obj.has_change_permission(req))
+        self.assertFalse(admin_obj.has_delete_permission(req))
+        self.assertNotIn('delete_selected', admin_obj.get_actions(req))
+
+        bad_file = SimpleUploadedFile('evil.gif', b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;', content_type='image/gif')
+        form = ProfileUpdateForm(
+            target_user=self.owner,
+            data={'full_name': 'Owner P1', 'email': self.owner.email},
+            files={'profile_picture': bad_file},
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn('profile_picture', form.errors)

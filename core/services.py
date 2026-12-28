@@ -14,6 +14,7 @@ from django.utils.text import slugify
 from .models import (
     AuditLog,
     ContributionRequest,
+    CurrencyChoices,
     Group,
     GroupInvitation,
     GroupMembership,
@@ -465,6 +466,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 group=group,
                 status__in=active_payment_statuses,
                 created_at__gte=today_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -481,6 +483,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 group=group,
                 status__in=active_payment_statuses,
                 created_at__gte=week_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -494,6 +497,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 group=group,
                 status__in=active_payment_statuses,
                 created_at__gte=month_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -509,6 +513,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 requested_by=user,
                 status__in=active_payment_statuses,
                 created_at__gte=month_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -987,6 +992,19 @@ def create_group_with_wallet(
     max_members = int(max_members)
     if max_members < 10 or max_members > 20:
         raise ValidationError('Group capacity must be between 10 and 20 members.')
+    currency = (currency or 'USD').strip().upper()
+    if currency not in CurrencyChoices.values:
+        raise ValidationError('Unsupported currency code.')
+    target_val = _parse_decimal(target_amount or '0', field_name='Target amount', allow_zero=True)
+    auto_approve_val = _parse_decimal(
+        auto_approve_limit if auto_approve_limit is not None else '50',
+        field_name='Auto-approve limit',
+        allow_zero=True,
+    )
+    daily_cap_val = _parse_decimal(
+        daily_payout_cap if daily_payout_cap is not None else '2500',
+        field_name='Daily payout cap',
+    )
 
     base_slug = slugify(name)[:110] or 'group'
     slug = f'{base_slug}-{uuid.uuid4().hex[:6]}'
@@ -997,7 +1015,7 @@ def create_group_with_wallet(
         slug=slug,
         description=description.strip(),
         currency=currency,
-        target_amount=Decimal(str(target_amount or '0')),
+        target_amount=target_val,
         max_members=max_members,
         invitation_code=invitation_code,
         status=Group.Status.ACTIVE,
@@ -1009,8 +1027,8 @@ def create_group_with_wallet(
     )
     SpendingLimit.objects.create(
         group=group,
-        auto_approve_limit=Decimal(str(auto_approve_limit or '50')),
-        daily_payout_cap=Decimal(str(daily_payout_cap or '2500')),
+        auto_approve_limit=auto_approve_val,
+        daily_payout_cap=daily_cap_val,
         updated_by=owner,
     )
     GroupMembership.objects.create(
@@ -1038,12 +1056,14 @@ def create_group_with_wallet(
 
 @transaction.atomic
 def invite_member_to_group(*, group, invited_by, invited_email, assigned_role=GroupMembership.Role.MEMBER):
-    """Create a token-secured GroupInvitation with role validation."""
+    """Create a token-secured GroupInvitation with role, status, and capacity validation."""
     _assert_active_contributor(
         group,
         invited_by,
         {GroupMembership.Role.OWNER, GroupMembership.Role.ADMIN},
     )
+    if group.status != Group.Status.ACTIVE:
+        raise ValidationError('Cannot send invitations for a non-active group.')
     invited_email = invited_email.strip().lower()
     if assigned_role not in {
         GroupMembership.Role.ADMIN,
@@ -1058,6 +1078,22 @@ def invite_member_to_group(*, group, invited_by, invited_email, assigned_role=Gr
         status=GroupMembership.Status.ACTIVE,
     ).exists():
         raise ValidationError('This user is already an active member of the group.')
+
+    active_count = GroupMembership.objects.filter(
+        group=group,
+        status=GroupMembership.Status.ACTIVE,
+    ).count()
+    if active_count >= group.max_members:
+        raise ValidationError(
+            f'This group has reached its maximum capacity of {group.max_members} members.'
+        )
+
+    if assigned_role == GroupMembership.Role.ADMIN and GroupMembership.objects.filter(
+        group=group,
+        role=GroupMembership.Role.ADMIN,
+        status=GroupMembership.Status.ACTIVE,
+    ).exists():
+        raise ValidationError('This group already has an active Group Administrator.')
 
     # Revoke any stale pending invite for the same email to issue a fresh token
     GroupInvitation.objects.filter(
@@ -1418,7 +1454,13 @@ def update_group_spending_limit(
             weekly_payout_cap, field_name='Weekly payout cap'
         )
     limit.monthly_payout_cap = _parse_decimal(monthly_payout_cap, field_name='Monthly payout cap')
-    limit.required_admin_approvals = int(required_admin_approvals)
+    try:
+        req_approvals = int(required_admin_approvals)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError('Required admin approvals must be an integer.') from exc
+    if req_approvals < 1:
+        raise ValidationError('Required admin approvals must be at least 1.')
+    limit.required_admin_approvals = req_approvals
     limit.allow_self_approval = bool(allow_self_approval)
     if member_payments_enabled is not None:
         limit.member_payments_enabled = bool(member_payments_enabled)
@@ -1891,9 +1933,7 @@ def create_recurring_payment(
     if not title or not recipient_or_rail:
         raise ValidationError('Payment name and recipient are required.')
 
-    amount = Decimal(str(amount))
-    if amount <= Decimal('0.0000'):
-        raise ValidationError('Recurring payment amount must be positive.')
+    amount = _parse_decimal(amount, field_name='Recurring payment amount')
 
     if payment_reason not in PaymentRequest.PaymentReason.values:
         raise ValidationError('A valid payment reason is required.')

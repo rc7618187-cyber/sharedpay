@@ -11,6 +11,7 @@ from .models import (
     Notification,
     PaymentRequest,
     RecurringPayment,
+    RecurringPaymentExecution,
     SpendingLimit,
     Transaction,
     User,
@@ -104,9 +105,31 @@ class GroupInvitationAdmin(admin.ModelAdmin):
     search_fields = ('invited_email', 'group__name', 'token')
 
 
+@admin.register(RecurringPaymentExecution)
+class RecurringPaymentExecutionAdmin(admin.ModelAdmin):
+    list_display = ('recurring_payment', 'scheduled_for', 'status', 'amount', 'currency', 'executed_at')
+    list_filter = ('status', 'currency')
+    search_fields = ('idempotency_key', 'recurring_payment__title')
+    readonly_fields = ('id', 'executed_at')
+
+
 @admin.register(AuditLog)
 class AuditLogAdmin(admin.ModelAdmin):
     list_display = ('created_at', 'actor', 'group', 'action', 'target_model', 'target_id')
     list_filter = ('action', 'target_model')
     search_fields = ('actor__email', 'target_id', 'action')
     readonly_fields = ('actor', 'group', 'action', 'target_model', 'target_id', 'before_state', 'after_state', 'ip_address', 'created_at')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop('delete_selected', None)
+        return actions

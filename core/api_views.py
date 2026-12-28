@@ -63,6 +63,21 @@ from .services import (
 )
 
 
+def _parse_bool(value, default=False):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', 'on'):
+        return True
+    if text in ('false', '0', 'no', 'off', ''):
+        return False
+    raise ValidationError(f'Invalid boolean value: {value}')
+
+
 def _require_group_membership(group, user, request=None):
     membership = GroupMembership.objects.filter(
         group=group,
@@ -450,6 +465,7 @@ def api_contribution_decision(request, contribution_id):
 
 @api_view(['POST'])
 @permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
 def api_toggle_contribution_approval(request, group_id):
     """Enable or disable contribution approval for a group (Owner/Admin only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -459,17 +475,18 @@ def api_toggle_contribution_approval(request, group_id):
             {'detail': 'require_contribution_approval boolean is required.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if isinstance(required, str):
-        required = required.lower() in ('true', '1', 'yes', 'on')
 
     try:
+        parsed_required = _parse_bool(required)
         limit = set_contribution_approval_required(
             group=group,
             actor=request.user,
-            required=bool(required),
+            required=parsed_required,
         )
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except ValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     return Response(
         {
@@ -620,6 +637,7 @@ def api_group_admin_controls(request, group_id):
 
 @api_view(['POST'])
 @permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
 def api_group_admin_limits(request, group_id):
     """Update daily/weekly/monthly limits and toggles (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -634,15 +652,20 @@ def api_group_admin_limits(request, group_id):
             weekly_payout_cap=request.data.get('weekly_payout_cap', limit.weekly_payout_cap),
             monthly_payout_cap=request.data.get('monthly_payout_cap', limit.monthly_payout_cap),
             required_admin_approvals=request.data.get('required_admin_approvals', limit.required_admin_approvals),
-            allow_self_approval=request.data.get('allow_self_approval', limit.allow_self_approval),
-            member_payments_enabled=request.data.get('member_payments_enabled', limit.member_payments_enabled),
-            require_contribution_approval=request.data.get(
-                'require_contribution_approval', limit.require_contribution_approval
+            allow_self_approval=_parse_bool(
+                request.data.get('allow_self_approval'), default=limit.allow_self_approval
+            ),
+            member_payments_enabled=_parse_bool(
+                request.data.get('member_payments_enabled'), default=limit.member_payments_enabled
+            ),
+            require_contribution_approval=_parse_bool(
+                request.data.get('require_contribution_approval'),
+                default=limit.require_contribution_approval,
             ),
         )
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
-    except (ValidationError, ValueError) as exc:
+    except (ValidationError, ValueError, TypeError) as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     return Response(SpendingLimitSerializer(updated).data)
@@ -650,6 +673,7 @@ def api_group_admin_limits(request, group_id):
 
 @api_view(['POST'])
 @permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
 def api_group_admin_member_controls(request, group_id, membership_id):
     """Set individual member spending limit and payment toggle (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -660,11 +684,11 @@ def api_group_admin_member_controls(request, group_id, membership_id):
             actor=request.user,
             target_membership=membership,
             individual_spending_limit=request.data.get('individual_spending_limit'),
-            can_make_payments=request.data.get('can_make_payments', True),
+            can_make_payments=_parse_bool(request.data.get('can_make_payments'), default=True),
         )
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
-    except (ValidationError, ValueError) as exc:
+    except (ValidationError, ValueError, TypeError) as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     return Response(
@@ -682,6 +706,7 @@ def api_group_admin_member_controls(request, group_id, membership_id):
 
 @api_view(['POST'])
 @permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
 def api_group_admin_freeze(request, group_id):
     """Freeze or unfreeze group transactions (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -788,7 +813,7 @@ def api_run_group_recurring_payments(request, group_id):
     as_of_raw = request.data.get('as_of_date')
     try:
         as_of_d = date.fromisoformat(as_of_raw) if as_of_raw else None
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     summary = process_due_recurring_payments(as_of_date=as_of_d, group=group)
