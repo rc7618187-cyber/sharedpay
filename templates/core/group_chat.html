@@ -12,9 +12,7 @@
                 <label for="chatGroupSelect" class="form-label mb-0 fw-semibold">Shared Account:</label>
                 <select id="chatGroupSelect" name="group" class="form-select" style="min-width: 240px;" onchange="this.form.submit()">
                     {% for m in memberships %}
-                        <option value="{{ m.group.id }}" {% if active_group and m.group.id == active_group.id %}selected{% endif %}>
-                            {{ m.group.name }} ({{ m.role }})
-                        </option>
+                        <option value="{{ m.group.id }}" {% if active_group and m.group.id == active_group.id %}selected{% endif %}>{{ m.group.name }} ({{ m.role }})</option>
                     {% empty %}
                         <option value="">No active groups</option>
                     {% endfor %}

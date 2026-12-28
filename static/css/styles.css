@@ -294,10 +294,15 @@ h1, h2, h3, h4, h5, h6, .sv-heading {
 
 .form-select {
     -webkit-appearance: none;
+    -moz-appearance: none;
     appearance: none;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    max-width: 100%;
+}
+select.form-select::-ms-expand {
+    display: none;
+}
+select.form-select::picker-icon {
+    display: none;
 }
 
 .sp-loading-overlay {

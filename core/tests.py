@@ -4182,3 +4182,30 @@ class AuditPhase3ChatAndPerformanceTests(TestCase):
         with self.assertNumQueries(3):
             rows = get_group_member_spending(group=group, actor=self.owner)
         self.assertEqual(len(rows), 9)
+
+    def test_malformed_post_uuids_return_404_instead_of_500(self):
+        group = create_group_with_wallet(owner=self.owner, name='UUID Guard Group')
+        admin_user = User.objects.create_user(
+            username='uuid_plat_admin',
+            email='uuidadmin@sharepay.local',
+            password=self.password,
+            platform_role=User.PlatformRole.PLATFORM_ADMIN,
+            is_email_verified=True,
+        )
+
+        self.client.force_login(self.owner)
+        for url, payload in (
+            (reverse('core:group-dashboard'), {'action': 'remove_member', 'membership_id': 'bad-id'}),
+            (reverse('core:group-admin-controls'), {'action': 'approve_payment', 'payment_request_id': 'bad-id'}),
+            (reverse('core:contributions'), {'action': 'approve_contribution', 'contribution_id': 'bad-id'}),
+            (reverse('core:notifications'), {'action': 'mark_one_read', 'notification_id': 'bad-id'}),
+        ):
+            res = self.client.post(url, payload)
+            self.assertEqual(res.status_code, 404, f'Expected 404 for {url}, got {res.status_code}')
+
+        self.client.force_login(admin_user)
+        admin_bad = self.client.post(
+            reverse('core:admin-dashboard'),
+            {'action': 'toggle_wallet_freeze', 'wallet_id': 'bad-id'},
+        )
+        self.assertEqual(admin_bad.status_code, 404)

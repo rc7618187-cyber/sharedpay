@@ -13,9 +13,7 @@
             <label for="analyticsGroup" class="form-label fw-medium mb-1">Group</label>
             <select id="analyticsGroup" name="group" class="form-select">
                 {% for m in memberships %}
-                    <option value="{{ m.group_id }}" {% if active_group and m.group_id == active_group.id %}selected{% endif %}>
-                        {{ m.group.name }} ({{ m.get_role_display }})
-                    </option>
+                    <option value="{{ m.group_id }}" {% if active_group and m.group_id == active_group.id %}selected{% endif %}>{{ m.group.name }} ({{ m.get_role_display }})</option>
                 {% endfor %}
             </select>
         </div>

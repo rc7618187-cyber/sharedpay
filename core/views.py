@@ -612,9 +612,9 @@ def group_dashboard(request):
             except PermissionDenied as exc:
                 messages.error(request, str(exc))
         elif action == 'assign_admin':
-            target_membership = get_object_or_404(
+            target_membership = _get_object_or_404_uuid(
                 GroupMembership,
-                pk=request.POST.get('membership_id'),
+                request.POST.get('membership_id'),
                 group=active_group,
             )
             try:
@@ -631,9 +631,9 @@ def group_dashboard(request):
             except (PermissionDenied, ValidationError) as exc:
                 messages.error(request, str(exc))
         elif action == 'update_member_role':
-            target_membership = get_object_or_404(
+            target_membership = _get_object_or_404_uuid(
                 GroupMembership,
-                pk=request.POST.get('membership_id'),
+                request.POST.get('membership_id'),
                 group=active_group,
             )
             new_role = request.POST.get('role', '').upper()
@@ -652,9 +652,9 @@ def group_dashboard(request):
             except (PermissionDenied, ValidationError) as exc:
                 messages.error(request, str(exc))
         elif action == 'remove_member':
-            target_membership = get_object_or_404(
+            target_membership = _get_object_or_404_uuid(
                 GroupMembership,
-                pk=request.POST.get('membership_id'),
+                request.POST.get('membership_id'),
                 group=active_group,
             )
             try:
@@ -823,9 +823,9 @@ def group_admin_controls_view(request):
             m_form = MemberPaymentControlForm(data=request.POST)
             if m_form.is_valid():
                 cd = m_form.cleaned_data
-                target_m = get_object_or_404(
+                target_m = _get_object_or_404_uuid(
                     GroupMembership,
-                    pk=cd['membership_id'],
+                    cd['membership_id'],
                     group=active_group,
                 )
                 try:
@@ -861,9 +861,9 @@ def group_admin_controls_view(request):
             return redirect(redirect_url)
 
         elif action in ('approve_payment', 'reject_payment'):
-            pay_req = get_object_or_404(
+            pay_req = _get_object_or_404_uuid(
                 PaymentRequest,
-                pk=request.POST.get('payment_request_id'),
+                request.POST.get('payment_request_id'),
                 group=active_group,
             )
             try:
@@ -1059,9 +1059,9 @@ def contributions_view(request):
                 messages.error(request, 'Please enter a valid positive contribution amount and payment method.')
 
         elif action in ('approve_contribution', 'reject_contribution'):
-            contrib = get_object_or_404(
+            contrib = _get_object_or_404_uuid(
                 ContributionRequest,
-                pk=request.POST.get('contribution_id'),
+                request.POST.get('contribution_id'),
                 group=active_group,
             )
             decision_note = request.POST.get('decision_note', '').strip()
@@ -1440,8 +1440,8 @@ def notifications_view(request):
     if request.method == 'POST':
         action = request.POST.get('action')
         if action == 'mark_one_read':
-            notif = get_object_or_404(
-                Notification, pk=request.POST.get('notification_id'), recipient=request.user
+            notif = _get_object_or_404_uuid(
+                Notification, request.POST.get('notification_id'), recipient=request.user
             )
             if not notif.is_read:
                 notif.is_read = True
@@ -2070,7 +2070,7 @@ def admin_dashboard(request):
     if request.method == 'POST':
         action = request.POST.get('action')
         if action == 'toggle_wallet_freeze':
-            wallet = get_object_or_404(GroupWallet, pk=request.POST.get('wallet_id'))
+            wallet = _get_object_or_404_uuid(GroupWallet, request.POST.get('wallet_id'))
             updated = toggle_wallet_freeze(
                 wallet=wallet,
                 admin_user=request.user,
@@ -2079,7 +2079,7 @@ def admin_dashboard(request):
             messages.info(request, f'{updated.group.name} wallet is now {updated.status}.')
             return redirect('core:admin-dashboard')
         elif action in ('approve_group', 'reject_group'):
-            grp = get_object_or_404(Group, pk=request.POST.get('group_id'))
+            grp = _get_object_or_404_uuid(Group, request.POST.get('group_id'))
             grp.status = Group.Status.ACTIVE if action == 'approve_group' else Group.Status.REJECTED
             grp.approved_by = request.user
             grp.approved_at = timezone.now()
