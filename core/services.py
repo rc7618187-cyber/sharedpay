@@ -100,6 +100,12 @@ def deposit_to_group_wallet(
         },
     )
 
+    wallet = GroupWallet.objects.select_for_update().get(group=group)
+    if group.status != Group.Status.ACTIVE:
+        raise ValidationError('Cannot deposit into a non-active group.')
+    if wallet.status != GroupWallet.Status.ACTIVE:
+        raise ValidationError('Cannot deposit into a non-active wallet.')
+
     existing_contrib = (
         ContributionRequest.objects.select_related('transaction')
         .filter(idempotency_key=idempotency_key)
@@ -111,10 +117,6 @@ def deposit_to_group_wallet(
                 'Idempotency key already used for a different deposit.'
             )
         return existing_contrib
-
-    wallet = GroupWallet.objects.select_for_update().get(group=group)
-    if wallet.status != GroupWallet.Status.ACTIVE:
-        raise ValidationError('Cannot deposit into a non-active wallet.')
 
     limit = SpendingLimit.objects.filter(group=group).first()
     if limit and limit.require_contribution_approval:
@@ -643,6 +645,8 @@ def _submit_payment_request_atomic(
         },
     )
 
+    wallet = GroupWallet.objects.select_for_update().get(group=group)
+
     existing_req = PaymentRequest.objects.filter(idempotency_key=idempotency_key).first()
     if existing_req:
         if existing_req.group_id != group.id or existing_req.amount != amount:
@@ -651,7 +655,6 @@ def _submit_payment_request_atomic(
             )
         return existing_req
 
-    wallet = GroupWallet.objects.select_for_update().get(group=group)
     limit, threshold_warnings = _check_outbound_payment_eligibility(
         group=group,
         user=user,
@@ -1108,8 +1111,11 @@ def join_group_by_code(*, invitation_code, user):
         raise ValidationError('This group is not currently accepting new members.')
 
     existing = GroupMembership.objects.filter(group=group, user=user).first()
-    if existing and existing.status == GroupMembership.Status.ACTIVE:
-        raise ValidationError('You are already an active member of this group.')
+    if existing:
+        if existing.status == GroupMembership.Status.ACTIVE:
+            raise ValidationError('You are already an active member of this group.')
+        if existing.status == GroupMembership.Status.SUSPENDED:
+            raise PermissionDenied('Your membership in this group was suspended by an administrator.')
 
     active_count = GroupMembership.objects.filter(
         group=group,
@@ -1282,6 +1288,13 @@ def remove_group_member(*, group, actor, target_membership):
     target_membership.status = GroupMembership.Status.SUSPENDED
     target_membership.save(update_fields=['status', 'updated_at'])
 
+    # Revoke any pending invitations for the suspended member so stale links cannot re-admit them.
+    GroupInvitation.objects.filter(
+        group=group,
+        invited_email__iexact=target_membership.user.email,
+        status=GroupInvitation.Status.PENDING,
+    ).update(status=GroupInvitation.Status.REVOKED, responded_at=timezone.now())
+
     AuditLog.objects.create(
         actor=actor,
         group=group,
@@ -1314,6 +1327,12 @@ def accept_group_invitation(*, token, user):
         status=GroupMembership.Status.ACTIVE,
     ).count()
     existing = GroupMembership.objects.filter(group=locked_group, user=user).first()
+    if (
+        existing
+        and existing.status == GroupMembership.Status.SUSPENDED
+        and invitation.created_at < existing.updated_at
+    ):
+        raise PermissionDenied('Your membership in this group was suspended by an administrator.')
     if (not existing or existing.status != GroupMembership.Status.ACTIVE) and active_count >= locked_group.max_members:
         raise ValidationError(
             f'This group has reached its maximum capacity of {locked_group.max_members} members.'
@@ -1708,6 +1727,10 @@ def reverse_settled_transaction(*, original_tx, actor, reversal_reason, idempote
     if not reversal_reason:
         raise ValidationError('A reversal reason is required.')
 
+    idempotency_key = (str(idempotency_key or '')).strip()
+    if not idempotency_key:
+        raise ValidationError('A valid idempotency key is required for transaction reversals.')
+
     tx = Transaction.objects.select_for_update().get(pk=original_tx.pk)
     _assert_active_contributor(
         tx.group,
@@ -1721,12 +1744,15 @@ def reverse_settled_transaction(*, original_tx, actor, reversal_reason, idempote
         raise ValidationError('A reversal entry cannot be reversed again.')
     if tx.direction not in {Transaction.Direction.CREDIT, Transaction.Direction.DEBIT}:
         raise ValidationError('Only credit or debit transactions can be reversed.')
-    if Transaction.objects.filter(reversed_transaction=tx).exists():
-        raise DuplicateTransactionError('This transaction has already been reversed.')
 
     existing_idem = Transaction.objects.filter(idempotency_key=f'rev:{idempotency_key}').first()
     if existing_idem:
+        if existing_idem.reversed_transaction_id != tx.id:
+            raise DuplicateTransactionError('Idempotency key already used for a different reversal.')
         return existing_idem
+
+    if Transaction.objects.filter(reversed_transaction=tx).exists():
+        raise DuplicateTransactionError('This transaction has already been reversed.')
 
     wallet = GroupWallet.objects.select_for_update().get(pk=tx.wallet_id)
     if wallet.status != GroupWallet.Status.ACTIVE:

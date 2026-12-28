@@ -47,13 +47,15 @@ CRON_SECRET = _env('CRON_SECRET', '')
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = _env(
-    'SECRET_KEY',
-    'django-insecure-kd!+w@(ykf%1-g^vik)vna%ats28&p8w@#4ce&h-@im7!zczym',
-) or 'django-insecure-kd!+w@(ykf%1-g^vik)vna%ats28&p8w@#4ce&h-@im7!zczym'
+_DEV_INSECURE_SECRET_KEY = 'django-insecure-kd!+w@(ykf%1-g^vik)vna%ats28&p8w@#4ce&h-@im7!zczym'
+SECRET_KEY = _env('SECRET_KEY', _DEV_INSECURE_SECRET_KEY) or _DEV_INSECURE_SECRET_KEY
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = _env_bool('DEBUG', True)
+if not DEBUG and SECRET_KEY == _DEV_INSECURE_SECRET_KEY:
+    raise ImproperlyConfigured(
+        'SECRET_KEY must be set to a unique cryptographic secret when DEBUG is False.'
+    )
 
 ALLOWED_HOSTS = [
     host.strip()

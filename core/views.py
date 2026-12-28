@@ -468,7 +468,7 @@ def user_dashboard(request):
                     )
                     messages.success(request, f'You have joined "{joined.group.name}"!')
                     return redirect(f"{reverse('core:group-dashboard')}?group={joined.group_id}")
-                except ValidationError as exc:
+                except (ValidationError, PermissionDenied) as exc:
                     messages.error(request, '; '.join(exc.messages) if hasattr(exc, 'messages') else str(exc))
         elif action in ('approve_payment', 'reject_payment'):
             pay_req = get_object_or_404(PaymentRequest, pk=request.POST.get('payment_request_id'))
@@ -1314,8 +1314,10 @@ def recurring_payments_view(request):
                 GroupMembership.Role.ADMIN,
             }:
                 raise PermissionDenied('Only Group Owners or Admins can manually run due schedules.')
-            # Run via Celery task (eager by default or queued to worker when broker is external)
-            async_res = process_due_recurring_payments_task.delay()
+            # Scope manual run strictly to the authorized target group.
+            async_res = process_due_recurring_payments_task.delay(
+                group_id=str(target_membership.group_id),
+            )
             summary = async_res.result if hasattr(async_res, 'result') and async_res.result else None
             if summary:
                 messages.info(
@@ -2143,9 +2145,15 @@ def _render_profile_management(request, target_user, redirect_url):
 
                 profile.save()
 
-                if new_email != old_email:
+                email_changed = new_email != old_email
+                if email_changed:
                     target_user.email = new_email
-                    target_user.save(update_fields=['email', 'updated_at'])
+                    if request.user == target_user:
+                        target_user.is_email_verified = False
+                        target_user.save(update_fields=['email', 'is_email_verified', 'updated_at'])
+                        _send_verification_email(request, target_user)
+                    else:
+                        target_user.save(update_fields=['email', 'updated_at'])
                     send_mail(
                         'SharePay Email Address Updated',
                         f'Your SharePay account email was changed from {old_email} to {new_email}.',
@@ -2167,6 +2175,12 @@ def _render_profile_management(request, target_user, redirect_url):
                     },
                     ip_address=_get_client_ip(request),
                 )
+                if email_changed and request.user == target_user:
+                    messages.warning(
+                        request,
+                        'Profile updated. Please verify your new email address using the link sent to your inbox.',
+                    )
+                    return redirect('core:resend-verification')
                 messages.success(request, 'Profile details updated successfully.')
                 return redirect(redirect_url)
 

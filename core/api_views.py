@@ -124,15 +124,14 @@ def api_groups(request):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_join_group(request):
     """Join a Group using its unique invitation code."""
-    if not request.user.is_email_verified:
-        return Response({'detail': 'Verified email required.'}, status=status.HTTP_403_FORBIDDEN)
-
     code = request.data.get('invitation_code', '')
     try:
         membership = join_group_by_code(invitation_code=code, user=request.user)
+    except PermissionDenied as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except ValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -143,7 +142,7 @@ def api_join_group(request):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_regenerate_invite_code(request, group_id):
     """Regenerate a Group's unique invitation code (Owner/Admin only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -155,7 +154,7 @@ def api_regenerate_invite_code(request, group_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_update_member_role(request, group_id, membership_id):
     """Assign or update a member's role (enforcing single active ADMIN)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -176,7 +175,7 @@ def api_update_member_role(request, group_id, membership_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_remove_member(request, group_id, membership_id):
     """Remove/suspend a group member (RBAC checked)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -368,12 +367,13 @@ def api_payment_decision(request, payment_id):
 
 
 @api_view(['GET', 'POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
 def api_group_contributions(request, group_id):
     """List contribution requests (with optional status filter) or submit a new contribution request."""
     group = get_object_or_404(Group, pk=group_id)
     try:
-        _require_group_membership(group, request.user)
+        _require_group_membership(group, request.user, request=request)
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
@@ -414,7 +414,8 @@ def api_group_contributions(request, group_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
 def api_contribution_decision(request, contribution_id):
     """Approve or reject a pending ContributionRequest as Group Owner/Admin."""
     contrib = get_object_or_404(ContributionRequest, pk=contribution_id)
@@ -448,7 +449,7 @@ def api_contribution_decision(request, contribution_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_toggle_contribution_approval(request, group_id):
     """Enable or disable contribution approval for a group (Owner/Admin only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -479,12 +480,12 @@ def api_toggle_contribution_approval(request, group_id):
 
 
 @api_view(['GET'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_transactions(request, group_id):
     """Return ledger transactions strictly scoped to the verified group member."""
     group = get_object_or_404(Group, pk=group_id)
     try:
-        _require_group_membership(group, request.user)
+        _require_group_membership(group, request.user, request=request)
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
@@ -520,7 +521,7 @@ def api_reverse_transaction(request, tx_id):
 
 
 @api_view(['GET'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_notifications(request):
     """List authenticated user's notifications with optional type and unread filters."""
     qs = Notification.objects.filter(recipient=request.user).select_related('group')
@@ -534,7 +535,7 @@ def api_notifications(request):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_notification_read(request, notif_id):
     """Mark one notification as read for its owner."""
     notif = get_object_or_404(Notification, pk=notif_id, recipient=request.user)
@@ -546,7 +547,7 @@ def api_notification_read(request, notif_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_notifications_mark_all_read(request):
     """Mark all unread notifications as read for the authenticated user."""
     updated_count = mark_notifications_read_for_user(user=request.user)
@@ -554,7 +555,7 @@ def api_notifications_mark_all_read(request):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_announcement(request, group_id):
     """Broadcast a group announcement notification to all active members (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -577,7 +578,7 @@ def api_group_announcement(request, group_id):
 
 
 @api_view(['GET'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_admin_controls(request, group_id):
     """Return group spending limits, freeze status, and per-member spending (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -618,7 +619,7 @@ def api_group_admin_controls(request, group_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_admin_limits(request, group_id):
     """Update daily/weekly/monthly limits and toggles (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -648,7 +649,7 @@ def api_group_admin_limits(request, group_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_admin_member_controls(request, group_id, membership_id):
     """Set individual member spending limit and payment toggle (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -680,7 +681,7 @@ def api_group_admin_member_controls(request, group_id, membership_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_admin_freeze(request, group_id):
     """Freeze or unfreeze group transactions (OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
@@ -699,12 +700,12 @@ def api_group_admin_freeze(request, group_id):
 
 
 @api_view(['GET', 'POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_recurring_payments(request, group_id):
     """List or create recurring demo payment schedules for a group."""
     group = get_object_or_404(Group, pk=group_id)
     try:
-        _require_group_membership(group, request.user)
+        _require_group_membership(group, request.user, request=request)
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
@@ -750,7 +751,7 @@ def api_group_recurring_payments(request, group_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_recurring_payment_status(request, recurring_id):
     """Pause, resume, or cancel a recurring payment schedule."""
     rp = get_object_or_404(RecurringPayment, pk=recurring_id)
@@ -773,12 +774,12 @@ def api_recurring_payment_status(request, recurring_id):
 
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_run_group_recurring_payments(request, group_id):
     """Run due recurring demo payments for a group (Group OWNER/ADMIN only)."""
     group = get_object_or_404(Group, pk=group_id)
     try:
-        membership = _require_group_membership(group, request.user)
+        membership = _require_group_membership(group, request.user, request=request)
         if membership.role not in {GroupMembership.Role.OWNER, GroupMembership.Role.ADMIN}:
             raise PermissionDenied('Only Group Owners or Admins can trigger scheduled execution.')
     except PermissionDenied as exc:
@@ -795,7 +796,7 @@ def api_run_group_recurring_payments(request, group_id):
 
 
 @api_view(['GET'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([IsVerifiedAuthenticated])
 def api_group_analytics(request, group_id):
     """Return group financial analytics metrics, member breakdowns, categories, and upcoming payments."""
     group = get_object_or_404(Group, pk=group_id)

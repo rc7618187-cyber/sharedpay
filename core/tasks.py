@@ -20,11 +20,15 @@ def execute_single_recurring_payment_task(recurring_payment_id, as_of_date_iso=N
 
 
 @shared_task(name='core.tasks.process_due_recurring_payments_task')
-def process_due_recurring_payments_task(as_of_date_iso=None, notify_upcoming_days=3):
-    """Celery Beat task to process all due recurring demo payments and notify users."""
+def process_due_recurring_payments_task(as_of_date_iso=None, notify_upcoming_days=3, group_id=None):
+    """Celery Beat task to process due recurring demo payments and notify users."""
+    from .models import Group
+
     as_of_date = date.fromisoformat(as_of_date_iso) if as_of_date_iso else None
+    target_group = Group.objects.filter(pk=group_id).first() if group_id else None
     return process_due_recurring_payments(
         as_of_date=as_of_date,
+        group=target_group,
         notify_upcoming_days=notify_upcoming_days,
     )
 

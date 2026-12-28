@@ -563,14 +563,29 @@ class UserProfileManagementTests(TestCase):
                         'profile_picture': avatar,
                     },
                 )
-                self.assertRedirects(res, reverse('core:profile'))
+                self.assertRedirects(res, reverse('core:resend-verification'))
 
                 self.user_a.refresh_from_db()
                 self.user_a.profile.refresh_from_db()
                 self.assertEqual(self.user_a.email, 'alice.new@sharedvault.io')
+                self.assertFalse(self.user_a.is_email_verified)
                 self.assertEqual(self.user_a.profile.full_name, 'Alice Chen-Vance')
                 self.assertEqual(self.user_a.profile.phone_number, '+15557778888')
                 self.assertTrue(bool(self.user_a.profile.profile_picture.name))
+
+                # Re-verify the updated email before continuing workspace profile actions
+                from django.utils.encoding import force_bytes
+                from django.utils.http import urlsafe_base64_encode
+                from core.tokens import email_verification_token
+
+                uidb64 = urlsafe_base64_encode(force_bytes(self.user_a.pk))
+                tok = email_verification_token.make_token(self.user_a)
+                verify_res = self.client.get(
+                    reverse('core:verify-email', kwargs={'uidb64': uidb64, 'token': tok})
+                )
+                self.assertEqual(verify_res.status_code, 200)
+                self.user_a.refresh_from_db()
+                self.assertTrue(self.user_a.is_email_verified)
 
                 # Duplicate email belonging to user_b is rejected
                 dup_res = self.client.post(
@@ -3786,3 +3801,155 @@ class VercelReadinessTests(TestCase):
             {'email': 'admin@gmail.com', 'password': 'CustomPass#2026!'},
         )
         self.assertEqual(login_res.status_code, 302)
+
+
+class AuditPhase2P0RegressionTests(TestCase):
+    def setUp(self):
+        self.password = 'AuditP0#2026!'
+        self.owner = User.objects.create_user(
+            username='p0_owner',
+            email='p0owner@sharepay.local',
+            password=self.password,
+            first_name='Owner',
+            last_name='One',
+            is_email_verified=True,
+        )
+        self.member = User.objects.create_user(
+            username='p0_member',
+            email='p0member@sharepay.local',
+            password=self.password,
+            first_name='Member',
+            last_name='Two',
+            is_email_verified=True,
+        )
+        self.unverified = User.objects.create_user(
+            username='p0_unverified',
+            email='p0unverified@sharepay.local',
+            password=self.password,
+            first_name='Unverified',
+            last_name='User',
+            is_email_verified=False,
+        )
+
+    def test_suspended_member_cannot_rejoin_via_invite_code(self):
+        from core.services import remove_group_member
+
+        group = create_group_with_wallet(owner=self.owner, name='P0 Guard Group')
+        membership = join_group_by_code(invitation_code=group.invitation_code, user=self.member)
+        remove_group_member(group=group, actor=self.owner, target_membership=membership)
+
+        with self.assertRaises(PermissionDenied):
+            join_group_by_code(invitation_code=group.invitation_code, user=self.member)
+
+        self.client.force_login(self.member)
+        res = self.client.post(
+            reverse('core:api-join-group'),
+            data=json.dumps({'invitation_code': group.invitation_code}),
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 403)
+
+    def test_unverified_user_blocked_on_drf_endpoints(self):
+        group = create_group_with_wallet(owner=self.owner, name='P0 Verify Gate')
+        GroupMembership.objects.create(
+            group=group,
+            user=self.unverified,
+            role=GroupMembership.Role.ADMIN,
+            status=GroupMembership.Status.ACTIVE,
+        )
+        self.client.force_login(self.unverified)
+        for url in (
+            reverse('core:api-group-contributions', kwargs={'group_id': group.id}),
+            reverse('core:api-group-transactions', kwargs={'group_id': group.id}),
+            reverse('core:api-group-admin-controls', kwargs={'group_id': group.id}),
+            reverse('core:api-group-recurring-payments', kwargs={'group_id': group.id}),
+            reverse('core:api-group-analytics', kwargs={'group_id': group.id}),
+            reverse('core:api-notifications'),
+        ):
+            res = self.client.get(url)
+            self.assertEqual(res.status_code, 403, f'Expected 403 for {url}, got {res.status_code}')
+
+    def test_manual_recurring_run_scoped_to_target_group_only(self):
+        from core.services import create_recurring_payment, deposit_to_group_wallet
+
+        group_a = create_group_with_wallet(owner=self.owner, name='Scoped Group A')
+        group_b = create_group_with_wallet(owner=self.member, name='Other Group B')
+        deposit_to_group_wallet(
+            group=group_a,
+            user=self.owner,
+            amount='500.00',
+            idempotency_key='p0-rec-dep-a',
+        )
+        deposit_to_group_wallet(
+            group=group_b,
+            user=self.member,
+            amount='500.00',
+            idempotency_key='p0-rec-dep-b',
+        )
+        today = timezone.localdate()
+        rp_a = create_recurring_payment(
+            group=group_a,
+            user=self.owner,
+            title='Group A Rent',
+            recipient_or_rail='Landlord A',
+            amount='100.00',
+            frequency='MONTHLY',
+            start_date=today,
+            next_run_date=today,
+            payment_reason='HOUSE_RENT',
+        )
+        rp_b = create_recurring_payment(
+            group=group_b,
+            user=self.member,
+            title='Group B Rent',
+            recipient_or_rail='Landlord B',
+            amount='100.00',
+            frequency='MONTHLY',
+            start_date=today,
+            next_run_date=today,
+            payment_reason='HOUSE_RENT',
+        )
+
+        self.client.force_login(self.owner)
+        res = self.client.post(
+            reverse('core:recurring-payments'),
+            {'action': 'run_due_schedules', 'group_id': str(group_a.id)},
+        )
+        self.assertEqual(res.status_code, 302)
+        group_a.wallet.refresh_from_db()
+        group_b.wallet.refresh_from_db()
+        self.assertEqual(group_a.wallet.available_balance, Decimal('400.0000'))
+        self.assertEqual(group_b.wallet.available_balance, Decimal('500.0000'))
+        self.assertEqual(rp_a.executions.count(), 1)
+        self.assertEqual(rp_b.executions.count(), 0)
+
+    def test_reverse_transaction_requires_non_empty_and_matching_idempotency_key(self):
+        from core.services import deposit_to_group_wallet, reverse_settled_transaction, DuplicateTransactionError
+
+        group = create_group_with_wallet(owner=self.owner, name='P0 Reverse Guard')
+        c1 = deposit_to_group_wallet(
+            group=group, user=self.owner, amount='200.00', idempotency_key='p0-rev-dep-1'
+        )
+        c2 = deposit_to_group_wallet(
+            group=group, user=self.owner, amount='100.00', idempotency_key='p0-rev-dep-2'
+        )
+        with self.assertRaises(ValidationError):
+            reverse_settled_transaction(
+                original_tx=c1.transaction,
+                actor=self.owner,
+                reversal_reason='Blank key test',
+                idempotency_key='   ',
+            )
+        reverse_settled_transaction(
+            original_tx=c1.transaction,
+            actor=self.owner,
+            reversal_reason='Valid reversal',
+            idempotency_key='same-rev-key',
+        )
+        with self.assertRaises(DuplicateTransactionError):
+            reverse_settled_transaction(
+                original_tx=c2.transaction,
+                actor=self.owner,
+                reversal_reason='Colliding key',
+                idempotency_key='same-rev-key',
+            )
