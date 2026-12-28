@@ -3761,3 +3761,28 @@ class VercelReadinessTests(TestCase):
             )
             self.assertEqual(ok_res.status_code, 200)
             self.assertIn('processed', ok_res.json())
+
+    def test_ensure_default_admin_command(self):
+        from django.core.management import call_command
+
+        call_command('ensure_default_admin')
+        admin_user = User.objects.get(email='admin@gmail.com')
+        self.assertTrue(admin_user.is_email_verified)
+        self.assertTrue(admin_user.is_superuser)
+        self.assertTrue(admin_user.is_staff)
+        self.assertEqual(admin_user.platform_role, User.PlatformRole.PLATFORM_ADMIN)
+        self.assertTrue(admin_user.check_password('Admin@1234'))
+        self.assertTrue(hasattr(admin_user, 'profile'))
+
+        # Idempotent: does not overwrite a custom password unless --reset-password is passed
+        admin_user.set_password('CustomPass#2026!')
+        admin_user.save()
+        call_command('ensure_default_admin')
+        admin_user.refresh_from_db()
+        self.assertTrue(admin_user.check_password('CustomPass#2026!'))
+
+        login_res = self.client.post(
+            reverse('core:login'),
+            {'email': 'admin@gmail.com', 'password': 'CustomPass#2026!'},
+        )
+        self.assertEqual(login_res.status_code, 302)
