@@ -1,0 +1,13 @@
+.venv/
+.git/
+.github/
+__pycache__/
+*.py[cod]
+*.sqlite3
+.env
+staticfiles/
+media/
+logs/
+backups/
+.DS_Store
+package-lock.json

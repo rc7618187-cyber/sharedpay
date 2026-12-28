@@ -1,0 +1,248 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Payments & Approvals | SharePay{% endblock %}
+{% block page_heading %}Shared Wallet Payments{% endblock %}
+{% block page_subheading %}Pay bills, expenses, and payouts from your demo group wallet with spending-limit checks{% endblock %}
+
+{% block workspace_content %}
+{% if memberships %}
+<div class="row g-4">
+    <!-- Initiate Payment Form -->
+    <div class="col-lg-6">
+        <div class="sv-card p-4">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <h2 class="h5 fw-bold mb-0">Initiate Shared Wallet Payment</h2>
+                <span class="badge badge-soft-info">Demo Money Only</span>
+            </div>
+            <small class="text-muted d-block mb-3">Validates wallet balance, member permissions, required payment reason, and group spending limits</small>
+
+            <form method="post" action="{% url 'core:payments' %}" id="paymentRequestForm" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="submit_payment">
+                <input type="hidden" name="idempotency_key" value="{{ payment_form.idempotency_key.value }}">
+
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label for="payGroup" class="form-label fw-medium">Source Group Wallet</label>
+                        <select id="payGroup" name="group_id" class="form-select" required>
+                            {% for m in memberships %}
+                                <option
+                                    value="{{ m.group_id }}"
+                                    data-auto="{{ m.group.spending_limit.auto_approve_limit|floatformat:2 }}"
+                                    data-max="{{ m.group.spending_limit.single_transaction_max|floatformat:2 }}"
+                                    data-daily="{{ m.group.spending_limit.daily_payout_cap|floatformat:2 }}"
+                                    {% if active_group and m.group_id == active_group.id %}selected{% endif %}
+                                >
+                                    {{ m.group.name }} ({{ m.group.wallet.available_balance|floatformat:2 }} {{ m.group.currency }})
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="payType" class="form-label fw-medium">Payment Channel</label>
+                        <select id="payType" name="request_type" class="form-select">
+                            <option value="BILL_PAY" selected>Merchant / Bill Pay</option>
+                            <option value="BANK_PAYOUT">Bank Payout</option>
+                            <option value="REIMBURSEMENT">Member Reimbursement</option>
+                        </select>
+                    </div>
+
+                    <!-- 1. Recipient -->
+                    <div class="col-md-7">
+                        <label for="payRecipient" class="form-label fw-medium">Recipient <span class="text-danger">*</span></label>
+                        <input
+                            type="text"
+                            name="recipient_name"
+                            class="form-control {% if payment_form.recipient_name.errors %}is-invalid{% endif %}"
+                            id="payRecipient"
+                            value="{{ payment_form.recipient_name.value|default:'' }}"
+                            placeholder="e.g., City Electric Utility"
+                            required
+                        >
+                        {% if payment_form.recipient_name.errors %}<div class="invalid-feedback d-block">{{ payment_form.recipient_name.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <!-- 2. Amount -->
+                    <div class="col-md-5">
+                        <label for="payAmount" class="form-label fw-medium">Amount <span class="text-danger">*</span></label>
+                        <input
+                            type="number"
+                            step="0.01"
+                            min="1"
+                            name="amount"
+                            class="form-control tabular-nums {% if payment_form.amount.errors %}is-invalid{% endif %}"
+                            id="payAmount"
+                            value="{{ payment_form.amount.value|default:'' }}"
+                            placeholder="120.00"
+                            required
+                        >
+                        {% if payment_form.amount.errors %}<div class="invalid-feedback d-block">{{ payment_form.amount.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <!-- 3. Payment reason (Required) -->
+                    <div class="col-md-6">
+                        <label for="payReasonCategory" class="form-label fw-medium">Payment Reason <span class="text-danger">*</span></label>
+                        <select
+                            id="payReasonCategory"
+                            name="payment_reason"
+                            class="form-select {% if payment_form.payment_reason.errors %}is-invalid{% endif %}"
+                            required
+                        >
+                            {% for val, label in payment_form.fields.payment_reason.choices %}
+                                <option value="{{ val }}" {% if payment_form.payment_reason.value == val %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        {% if payment_form.payment_reason.errors %}<div class="invalid-feedback d-block">{{ payment_form.payment_reason.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <!-- 4. Date -->
+                    <div class="col-md-6">
+                        <label for="payDate" class="form-label fw-medium">Date <span class="text-danger">*</span></label>
+                        <input
+                            type="date"
+                            name="payment_date"
+                            class="form-control {% if payment_form.payment_date.errors %}is-invalid{% endif %}"
+                            id="payDate"
+                            value="{{ payment_form.payment_date.value|default:'' }}"
+                            required
+                        >
+                        {% if payment_form.payment_date.errors %}<div class="invalid-feedback d-block">{{ payment_form.payment_date.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <!-- 5. Description -->
+                    <div class="col-12">
+                        <label for="payReason" class="form-label fw-medium">Description <span class="text-danger">*</span></label>
+                        <textarea
+                            name="reason"
+                            rows="2"
+                            class="form-control {% if payment_form.reason.errors %}is-invalid{% endif %}"
+                            id="payReason"
+                            placeholder="e.g., December apartment electricity bill"
+                            required
+                        >{{ payment_form.reason.value|default:'' }}</textarea>
+                        {% if payment_form.reason.errors %}<div class="invalid-feedback d-block">{{ payment_form.reason.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <div class="col-12">
+                        <label for="payReceiptRef" class="form-label fw-medium">Receipt Reference (Optional)</label>
+                        <input type="text" name="receipt_reference" class="form-control" id="payReceiptRef" value="{{ payment_form.receipt_reference.value|default:'' }}" placeholder="INV-2026-88">
+                    </div>
+                </div>
+
+                <div id="approvalRulePreview" class="alert alert-info d-flex align-items-center gap-2 mt-4 mb-3 small">
+                    <i class="bi bi-info-circle-fill fs-5"></i>
+                    <div>Enter an amount to preview your group's spending limit and approval rules.</div>
+                </div>
+
+                <div class="d-grid">
+                    <button type="submit" class="btn btn-sv-primary btn-lg">
+                        Process Demo Payment
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Active Payment Requests & Recorded Demo Transactions Queue -->
+    <div class="col-lg-6">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Payment Queue &amp; Demo History</h2>
+                    <small class="text-muted">Recent payments across your groups</small>
+                </div>
+                <a href="{% url 'core:transactions' %}" class="btn btn-sm btn-outline-secondary">Full Ledger</a>
+            </div>
+
+            <div class="d-grid gap-3">
+                {% for req in payment_requests %}
+                <div class="border rounded-3 p-3">
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                        <div>
+                            <div class="d-flex align-items-center gap-2 flex-wrap">
+                                <span class="fw-bold">{{ req.recipient_name }}</span>
+                                <span class="badge badge-soft-info">{{ req.get_payment_reason_display }}</span>
+                            </div>
+                            <small class="text-muted">{{ req.group.name }} &middot; {{ req.payment_date|date:"M d, Y" }} &middot; By {{ req.requested_by.email }}</small>
+                            <div class="small text-muted mt-1">{{ req.reason }}</div>
+                        </div>
+                        <span class="fw-bold tabular-nums">{{ req.amount|floatformat:2 }} {{ req.currency }}</span>
+                    </div>
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top">
+                        <span class="badge {% if req.status == 'SETTLED' %}badge-soft-success{% elif req.status == 'PENDING_GROUP_APPROVAL' %}badge-soft-warning{% else %}badge-soft-danger{% endif %}">
+                            {{ req.get_status_display }}
+                        </span>
+                        {% if req.status == 'PENDING_GROUP_APPROVAL' and req.group_id in admin_group_ids %}
+                        <div class="d-flex gap-2">
+                            <form method="post" action="{% url 'core:payments' %}" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="approve_payment">
+                                <input type="hidden" name="payment_request_id" value="{{ req.id }}">
+                                <button type="submit" class="btn btn-sm btn-success">Approve &amp; Settle</button>
+                            </form>
+                            <form method="post" action="{% url 'core:payments' %}" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="reject_payment">
+                                <input type="hidden" name="payment_request_id" value="{{ req.id }}">
+                                <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                            </form>
+                        </div>
+                        {% elif req.reviewed_by %}
+                        <small class="text-muted">Reviewed by {{ req.reviewed_by.email }}</small>
+                        {% endif %}
+                    </div>
+                </div>
+                {% empty %}
+                <div class="text-muted text-center py-4 border rounded-3 bg-light">
+                    No payment requests submitted yet.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h4 fw-bold mb-2">Join or Create a Group First</h2>
+    <p class="text-muted mb-4">Outbound payment requests belong to a specific shared group wallet.</p>
+    <a href="{% url 'core:user-dashboard' %}" class="btn btn-sv-emerald">Go to User Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const groupSelect = document.getElementById("payGroup");
+    const amountInput = document.getElementById("payAmount");
+    const ruleBanner = document.getElementById("approvalRulePreview");
+
+    function updateBanner() {
+        if (!groupSelect || !amountInput || !ruleBanner) return;
+        const opt = groupSelect.options[groupSelect.selectedIndex];
+        const autoLimit = parseFloat(opt?.dataset.auto || "50");
+        const maxTx = parseFloat(opt?.dataset.max || "5000");
+        const dailyCap = parseFloat(opt?.dataset.daily || "2500");
+        const val = parseFloat(amountInput.value) || 0;
+
+        if (val <= 0) {
+            ruleBanner.className = "alert alert-info d-flex align-items-center gap-2 mt-4 mb-3 small";
+            ruleBanner.innerHTML = `<i class="bi bi-info-circle-fill fs-5"></i><div>Auto-approve &le; $${autoLimit.toFixed(2)} &middot; Max tx $${maxTx.toFixed(2)} &middot; Daily cap $${dailyCap.toFixed(2)}.</div>`;
+        } else if (val > maxTx) {
+            ruleBanner.className = "alert alert-danger d-flex align-items-center gap-2 mt-4 mb-3 small";
+            ruleBanner.innerHTML = `<i class="bi bi-exclamation-octagon-fill fs-5"></i><div><strong>Exceeds Limit:</strong> Amount exceeds single-transaction cap of $${maxTx.toFixed(2)}.</div>`;
+        } else if (val <= autoLimit) {
+            ruleBanner.className = "alert alert-success d-flex align-items-center gap-2 mt-4 mb-3 small";
+            ruleBanner.innerHTML = `<i class="bi bi-lightning-charge-fill fs-5"></i><div><strong>Auto-Approve Eligible:</strong> Within $${autoLimit.toFixed(2)} limit — records demo transaction immediately.</div>`;
+        } else {
+            ruleBanner.className = "alert alert-warning d-flex align-items-center gap-2 mt-4 mb-3 small";
+            ruleBanner.innerHTML = `<i class="bi bi-shield-check fs-5"></i><div><strong>Group Admin Approval Required:</strong> Above $${autoLimit.toFixed(2)} — reserves funds until approved.</div>`;
+        }
+    }
+
+    if (groupSelect) groupSelect.addEventListener("change", updateBanner);
+    if (amountInput) amountInput.addEventListener("input", updateBanner);
+    updateBanner();
+});
+</script>
+{% endblock %}

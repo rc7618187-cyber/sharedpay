@@ -1,0 +1,240 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Admin Dashboard | SharePay{% endblock %}
+{% block page_heading %}Platform Admin Dashboard{% endblock %}
+{% block page_subheading %}Live platform approvals, wallet freeze controls, user profiles, and audit logs{% endblock %}
+
+{% block workspace_content %}
+<!-- Platform KPI Row -->
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Total Platform Available TVL</small>
+            <div class="h4 fw-bold tabular-nums mt-1 mb-0">${{ total_tvl|floatformat:2 }}</div>
+            <small class="text-success">PostgreSQL GroupWallets</small>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Pending Group Approvals</small>
+            <div class="h4 fw-bold tabular-nums mt-1 mb-0">{{ pending_groups_count }}</div>
+            <small class="text-warning">Awaiting compliance action</small>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Active Wallets Tracked</small>
+            <div class="h4 fw-bold tabular-nums mt-1 mb-0">{{ wallets|length }}</div>
+            <small class="text-muted">Recent wallets</small>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Frozen Wallets</small>
+            <div class="h4 fw-bold tabular-nums mt-1 mb-0">{{ frozen_wallets_count }}</div>
+            <small class="text-danger">Outbound transfers locked</small>
+        </div>
+    </div>
+</div>
+
+<!-- Admin Tabs -->
+<div class="sv-card p-3 p-md-4">
+    <ul class="nav nav-tabs mb-4" id="adminTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link active fw-semibold" id="tab-wallets" data-bs-toggle="tab" data-bs-target="#pane-wallets" type="button" role="tab">
+                Wallet Freeze Controls
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link fw-semibold" id="tab-approvals" data-bs-toggle="tab" data-bs-target="#pane-approvals" type="button" role="tab">
+                Group Approval Queue ({{ pending_groups_count }})
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link fw-semibold" id="tab-audit" data-bs-toggle="tab" data-bs-target="#pane-audit" type="button" role="tab">
+                Audit Log
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link fw-semibold" id="tab-users" data-bs-toggle="tab" data-bs-target="#pane-users" type="button" role="tab">
+                User Profiles
+            </button>
+        </li>
+    </ul>
+
+    <div class="tab-content">
+        <!-- Tab 1: Wallet Freeze Controls -->
+        <div class="tab-pane fade show active" id="pane-wallets" role="tabpanel">
+            <div class="table-responsive">
+                <table class="table sv-table align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Group</th>
+                            <th>Currency</th>
+                            <th class="text-end">Available</th>
+                            <th class="text-end">Reserved</th>
+                            <th>Status</th>
+                            <th class="text-end">Compliance Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for w in wallets %}
+                        <tr>
+                            <td class="fw-semibold">{{ w.group.name }}</td>
+                            <td>{{ w.currency }}</td>
+                            <td class="text-end tabular-nums">{{ w.available_balance|floatformat:2 }}</td>
+                            <td class="text-end tabular-nums">{{ w.reserved_balance|floatformat:2 }}</td>
+                            <td><span class="badge {% if w.status == 'ACTIVE' %}badge-soft-success{% else %}badge-soft-danger{% endif %}">{{ w.status }}</span></td>
+                            <td class="text-end">
+                                <form method="post" action="{% url 'core:admin-dashboard' %}" class="d-inline">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="toggle_wallet_freeze">
+                                    <input type="hidden" name="wallet_id" value="{{ w.id }}">
+                                    <button type="submit" class="btn btn-sm {% if w.status == 'FROZEN' %}btn-outline-success{% else %}btn-outline-danger{% endif %}">
+                                        {% if w.status == 'FROZEN' %}Unfreeze Wallet{% else %}Freeze Wallet{% endif %}
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="6" class="text-center text-muted py-4">No group wallets created yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Tab 2: Pending Group Approvals -->
+        <div class="tab-pane fade" id="pane-approvals" role="tabpanel">
+            <div class="table-responsive">
+                <table class="table sv-table align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Group</th>
+                            <th>Owner</th>
+                            <th>Target Amount</th>
+                            <th>Status</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for grp in pending_groups %}
+                        <tr>
+                            <td class="fw-semibold">{{ grp.name }}</td>
+                            <td>{{ grp.owner.email }}</td>
+                            <td class="tabular-nums">{{ grp.target_amount|floatformat:2 }} {{ grp.currency }}</td>
+                            <td><span class="badge badge-soft-warning">{{ grp.get_status_display }}</span></td>
+                            <td class="text-end">
+                                <form method="post" action="{% url 'core:admin-dashboard' %}" class="d-inline">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="approve_group">
+                                    <input type="hidden" name="group_id" value="{{ grp.id }}">
+                                    <button type="submit" class="btn btn-sm btn-success">Approve</button>
+                                </form>
+                                <form method="post" action="{% url 'core:admin-dashboard' %}" class="d-inline">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="reject_group">
+                                    <input type="hidden" name="group_id" value="{{ grp.id }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" class="text-center text-muted py-4">No groups awaiting platform review.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Tab 3: Audit Log -->
+        <div class="tab-pane fade" id="pane-audit" role="tabpanel">
+            <div class="mb-3">
+                <input type="text" id="auditSearchInput" class="form-control" placeholder="Search audit logs by actor, action, or resource...">
+            </div>
+            <div class="table-responsive">
+                <table class="table sv-table align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Timestamp</th>
+                            <th>Actor</th>
+                            <th>Action</th>
+                            <th>Target</th>
+                        </tr>
+                    </thead>
+                    <tbody id="adminAuditBody">
+                        {% for log in audit_logs %}
+                        <tr>
+                            <td class="small text-muted">{{ log.created_at|date:"Y-m-d H:i" }}</td>
+                            <td>{{ log.actor.email|default:"System" }}</td>
+                            <td><span class="badge badge-soft-info">{{ log.action }}</span></td>
+                            <td class="small">{{ log.target_model }} ({{ log.target_id|truncatechars:18 }})</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="4" class="text-center text-muted py-4">No audit entries recorded yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Tab 4: User Profiles (Admin Managed) -->
+        <div class="tab-pane fade" id="pane-users" role="tabpanel">
+            <div class="table-responsive">
+                <table class="table sv-table align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>User</th>
+                            <th>Role</th>
+                            <th>Verification</th>
+                            <th>Currency</th>
+                            <th class="text-end">Manage</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for u in managed_users %}
+                        <tr>
+                            <td>
+                                <div class="fw-semibold">{{ u.profile.full_name|default:u.email }}</div>
+                                <small class="text-muted">{{ u.email }}</small>
+                            </td>
+                            <td><span class="badge badge-soft-neutral">{{ u.get_platform_role_display }}</span></td>
+                            <td>
+                                {% if u.is_email_verified %}
+                                    <span class="badge badge-soft-success">Verified</span>
+                                {% else %}
+                                    <span class="badge badge-soft-warning">Unverified</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ u.profile.default_currency|default:"USD" }}</td>
+                            <td class="text-end">
+                                <a href="{% url 'core:manage-profile' u.id %}" class="btn btn-sm btn-outline-primary">Edit Profile</a>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" class="text-muted text-center py-3">No users found.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const auditSearch = document.getElementById("auditSearchInput");
+    const auditBody = document.getElementById("adminAuditBody");
+    if (auditSearch && auditBody) {
+        auditSearch.addEventListener("input", () => {
+            const q = auditSearch.value.toLowerCase().trim();
+            auditBody.querySelectorAll("tr").forEach((tr) => {
+                tr.style.display = (!q || tr.innerText.toLowerCase().includes(q)) ? "" : "none";
+            });
+        });
+    }
+});
+</script>
+{% endblock %}

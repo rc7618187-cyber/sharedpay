@@ -1,0 +1,438 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Recurring Payments | SharePay{% endblock %}
+{% block page_heading %}Automated Demo Recurring Payments{% endblock %}
+{% block page_subheading %}Schedule weekly, monthly, quarterly, or custom-interval group demo payments powered by Celery &amp; Beat{% endblock %}
+
+{% block workspace_content %}
+{% if memberships %}
+<div class="row g-4">
+    <!-- Left Column: Configure Schedule Form & Alerts -->
+    <div class="col-lg-5">
+        <div class="sv-card p-4 mb-4">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <h2 class="h5 fw-bold mb-0">New Recurring Schedule</h2>
+                <span class="badge badge-soft-info">Demo Money Only</span>
+            </div>
+            <small class="text-muted d-block mb-3">
+                No real-money transfers are initiated. Background checks verify wallet balance &amp; permissions before processing.
+            </small>
+
+            <form method="post" action="{% url 'core:recurring-payments' %}" id="recurringPaymentForm" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="create_recurring">
+
+                <div class="row g-3">
+                    <div class="col-12">
+                        <label for="recGroup" class="form-label fw-medium">Source Group Wallet</label>
+                        <select id="recGroup" name="group_id" class="form-select" required>
+                            {% for m in memberships %}
+                                <option value="{{ m.group_id }}" {% if active_group and m.group_id == active_group.id %}selected{% endif %}>
+                                    {{ m.group.name }} ({{ m.group.wallet.available_balance|floatformat:2 }} {{ m.group.currency }})
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="col-md-6">
+                        <label for="recTitle" class="form-label fw-medium">Payment Name</label>
+                        <input
+                            type="text"
+                            id="recTitle"
+                            name="title"
+                            class="form-control"
+                            placeholder="e.g., Monthly Apartment Rent"
+                            value="{{ recurring_form.title.value|default:'' }}"
+                            required
+                        >
+                        {% if recurring_form.title.errors %}
+                            <div class="text-danger small mt-1">{{ recurring_form.title.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-6">
+                        <label for="recRecipient" class="form-label fw-medium">Recipient</label>
+                        <input
+                            type="text"
+                            id="recRecipient"
+                            name="recipient_or_rail"
+                            class="form-control"
+                            placeholder="e.g., Oakwood Properties"
+                            value="{{ recurring_form.recipient_or_rail.value|default:'' }}"
+                            required
+                        >
+                        {% if recurring_form.recipient_or_rail.errors %}
+                            <div class="text-danger small mt-1">{{ recurring_form.recipient_or_rail.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-6">
+                        <label for="recAmount" class="form-label fw-medium">Amount (Demo Funds)</label>
+                        <div class="input-group">
+                            <span class="input-group-text">$</span>
+                            <input
+                                type="number"
+                                step="0.01"
+                                min="1"
+                                id="recAmount"
+                                name="amount"
+                                class="form-control"
+                                placeholder="250.00"
+                                value="{{ recurring_form.amount.value|default:'' }}"
+                                required
+                            >
+                        </div>
+                        {% if recurring_form.amount.errors %}
+                            <div class="text-danger small mt-1">{{ recurring_form.amount.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-6">
+                        <label for="recReason" class="form-label fw-medium">Payment Reason</label>
+                        <select id="recReason" name="payment_reason" class="form-select" required>
+                            {% for val, label in recurring_form.fields.payment_reason.choices %}
+                                {% if val %}
+                                    <option value="{{ val }}" {% if recurring_form.payment_reason.value == val %}selected{% endif %}>
+                                        {{ label }}
+                                    </option>
+                                {% endif %}
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="col-md-6">
+                        <label for="recFrequency" class="form-label fw-medium">Frequency</label>
+                        <select id="recFrequency" name="frequency" class="form-select" required>
+                            <option value="WEEKLY" {% if recurring_form.frequency.value == 'WEEKLY' %}selected{% endif %}>Weekly</option>
+                            <option value="MONTHLY" {% if recurring_form.frequency.value == 'MONTHLY' or not recurring_form.frequency.value %}selected{% endif %}>Monthly</option>
+                            <option value="QUARTERLY" {% if recurring_form.frequency.value == 'QUARTERLY' %}selected{% endif %}>Quarterly</option>
+                            <option value="CUSTOM" {% if recurring_form.frequency.value == 'CUSTOM' %}selected{% endif %}>Custom Interval (Days)</option>
+                            <option value="BIWEEKLY" {% if recurring_form.frequency.value == 'BIWEEKLY' %}selected{% endif %}>Bi-Weekly</option>
+                        </select>
+                    </div>
+
+                    <div class="col-md-6" id="customIntervalGroup" style="display: none;">
+                        <label for="recCustomDays" class="form-label fw-medium">Custom Interval (Days)</label>
+                        <input
+                            type="number"
+                            min="1"
+                            max="365"
+                            id="recCustomDays"
+                            name="custom_interval_days"
+                            class="form-control"
+                            placeholder="e.g., 10"
+                            value="{{ recurring_form.custom_interval_days.value|default:'' }}"
+                        >
+                        {% if recurring_form.custom_interval_days.errors %}
+                            <div class="text-danger small mt-1">{{ recurring_form.custom_interval_days.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-4">
+                        <label for="recStartDate" class="form-label fw-medium">Start Date</label>
+                        <input
+                            type="date"
+                            id="recStartDate"
+                            name="start_date"
+                            class="form-control"
+                            value="{{ recurring_form.start_date.value|default:'' }}"
+                            required
+                        >
+                    </div>
+
+                    <div class="col-md-4">
+                        <label for="recNextDate" class="form-label fw-medium">Next Payment Date</label>
+                        <input
+                            type="date"
+                            id="recNextDate"
+                            name="next_run_date"
+                            class="form-control"
+                            value="{{ recurring_form.next_run_date.value|default:'' }}"
+                            required
+                        >
+                        {% if recurring_form.next_run_date.errors %}
+                            <div class="text-danger small mt-1">{{ recurring_form.next_run_date.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-4">
+                        <label for="recEndDate" class="form-label fw-medium">End Date <span class="text-muted fw-normal">(Opt.)</span></label>
+                        <input
+                            type="date"
+                            id="recEndDate"
+                            name="end_date"
+                            class="form-control"
+                            value="{{ recurring_form.end_date.value|default:'' }}"
+                        >
+                        {% if recurring_form.end_date.errors %}
+                            <div class="text-danger small mt-1">{{ recurring_form.end_date.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-12">
+                        <label for="recDesc" class="form-label fw-medium">Description</label>
+                        <input
+                            type="text"
+                            id="recDesc"
+                            name="description"
+                            class="form-control"
+                            placeholder="Optional recurring payment note"
+                            value="{{ recurring_form.description.value|default:'' }}"
+                        >
+                    </div>
+                </div>
+
+                {% if my_membership and my_membership.role == 'VIEWER' %}
+                    <div class="alert alert-warning py-2 small mt-3 mb-0">
+                        Viewers have read-only access and cannot create recurring schedules.
+                    </div>
+                {% else %}
+                    <div class="d-grid mt-3">
+                        <button type="submit" class="btn btn-primary fw-semibold">
+                            <i class="bi bi-calendar2-check me-1"></i>Schedule Demo Recurring Payment
+                        </button>
+                    </div>
+                {% endif %}
+            </form>
+        </div>
+
+        <!-- Notifications Card -->
+        <div class="sv-card p-4">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h6 fw-bold mb-0">
+                        Recurring Payment Alerts
+                        {% if unread_recurring_count %}
+                            <span class="badge bg-primary ms-1">{{ unread_recurring_count }} new</span>
+                        {% endif %}
+                    </h2>
+                    <small class="text-muted">Upcoming, successful, and failed demo payment alerts</small>
+                </div>
+                {% if unread_recurring_count %}
+                    <form method="post" action="{% url 'core:recurring-payments' %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="mark_notifications_read">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">Mark Read</button>
+                    </form>
+                {% endif %}
+            </div>
+
+            {% for notif in recurring_notifications %}
+                <div class="border rounded-3 p-3 mb-2 {% if not notif.is_read %}bg-light border-primary-subtle{% endif %}">
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                        <span class="fw-semibold small">
+                            {% if notif.notification_type == 'RECURRING_SUCCESS' %}
+                                <i class="bi bi-check-circle-fill text-success me-1"></i>
+                            {% elif notif.notification_type == 'RECURRING_FAILED' %}
+                                <i class="bi bi-exclamation-triangle-fill text-danger me-1"></i>
+                            {% else %}
+                                <i class="bi bi-alarm-fill text-info me-1"></i>
+                            {% endif %}
+                            {{ notif.title }}
+                        </span>
+                        <span class="text-muted" style="font-size: 0.72rem;">{{ notif.created_at|date:"M d, H:i" }}</span>
+                    </div>
+                    <p class="small text-muted mb-0">{{ notif.message }}</p>
+                </div>
+            {% empty %}
+                <p class="text-muted small mb-0">No upcoming, success, or failure alerts yet.</p>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Right Column: Active Schedules & Execution History -->
+    <div class="col-lg-7">
+        <div class="sv-card p-4 mb-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Configured Schedules</h2>
+                    <small class="text-muted">Celery Beat checks due schedules automatically; admins can also trigger a manual cycle</small>
+                </div>
+                {% if active_group and active_group.id in admin_group_ids %}
+                    <form method="post" action="{% url 'core:recurring-payments' %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="run_due_schedules">
+                        <input type="hidden" name="group_id" value="{{ active_group.id }}">
+                        <button type="submit" class="btn btn-sm btn-outline-primary fw-semibold">
+                            <i class="bi bi-play-circle me-1"></i>Run Due Demo Schedules Now
+                        </button>
+                    </form>
+                {% endif %}
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Payment / Recipient</th>
+                            <th>Amount &amp; Freq</th>
+                            <th>Schedule Window</th>
+                            <th>Status</th>
+                            <th class="text-end">Controls</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for rp in schedules %}
+                        <tr>
+                            <td>
+                                <div class="fw-semibold">{{ rp.title }}</div>
+                                <div class="small text-muted">{{ rp.recipient_or_rail }} &bull; {{ rp.group.name }}</div>
+                                {% if rp.last_failure_reason and rp.failure_count %}
+                                    <div class="small text-danger mt-1">
+                                        <i class="bi bi-exclamation-circle me-1"></i>{{ rp.last_failure_reason }}
+                                    </div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="fw-semibold">{{ rp.amount|floatformat:2 }} {{ rp.currency }}</div>
+                                <div class="small text-muted">
+                                    {{ rp.get_frequency_display }}
+                                    {% if rp.frequency == 'CUSTOM' and rp.custom_interval_days %}
+                                        (Every {{ rp.custom_interval_days }}d)
+                                    {% endif %}
+                                </div>
+                            </td>
+                            <td class="small">
+                                <div><strong>Next:</strong> {{ rp.next_run_date }}</div>
+                                <div class="text-muted">Start: {{ rp.start_date }}</div>
+                                {% if rp.end_date %}
+                                    <div class="text-muted">End: {{ rp.end_date }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if rp.status == 'ACTIVE' %}
+                                    <span class="badge badge-soft-success">Active</span>
+                                {% elif rp.status == 'PAUSED' %}
+                                    <span class="badge badge-soft-warning">Paused</span>
+                                {% elif rp.status == 'CANCELLED' %}
+                                    <span class="badge badge-soft-danger">Cancelled</span>
+                                {% else %}
+                                    <span class="badge bg-secondary-subtle text-secondary">Completed</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-end">
+                                {% if rp.group_id in admin_group_ids or rp.created_by_id == request.user.id %}
+                                    <div class="d-inline-flex gap-1 flex-wrap justify-content-end">
+                                        {% if rp.status == 'ACTIVE' %}
+                                            <form method="post" action="{% url 'core:recurring-payments' %}">
+                                                {% csrf_token %}
+                                                <input type="hidden" name="action" value="pause_recurring">
+                                                <input type="hidden" name="recurring_id" value="{{ rp.id }}">
+                                                <button type="submit" class="btn btn-sm btn-outline-warning">Pause</button>
+                                            </form>
+                                        {% elif rp.status == 'PAUSED' %}
+                                            <form method="post" action="{% url 'core:recurring-payments' %}">
+                                                {% csrf_token %}
+                                                <input type="hidden" name="action" value="resume_recurring">
+                                                <input type="hidden" name="recurring_id" value="{{ rp.id }}">
+                                                <button type="submit" class="btn btn-sm btn-outline-success">Resume</button>
+                                            </form>
+                                        {% endif %}
+                                        {% if rp.status == 'ACTIVE' or rp.status == 'PAUSED' %}
+                                            <form method="post" action="{% url 'core:recurring-payments' %}">
+                                                {% csrf_token %}
+                                                <input type="hidden" name="action" value="cancel_recurring">
+                                                <input type="hidden" name="recurring_id" value="{{ rp.id }}">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger">Cancel</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                {% else %}
+                                    <span class="text-muted small">View Only</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="5" class="text-center text-muted py-4">
+                                No recurring payment schedules configured yet. Use the form on the left to add one.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Execution Audit Log -->
+        <div class="sv-card p-4">
+            <h2 class="h6 fw-bold mb-1">Execution History (Idempotent Ledger Runs)</h2>
+            <small class="text-muted d-block mb-3">Each scheduled due date executes at most once to prevent duplicate payments</small>
+
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Schedule</th>
+                            <th>Due Date</th>
+                            <th>Amount</th>
+                            <th>Result</th>
+                            <th>Reference / Note</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ex in executions %}
+                        <tr>
+                            <td class="small fw-medium">{{ ex.recurring_payment.title }}</td>
+                            <td class="small">{{ ex.scheduled_for }}</td>
+                            <td class="small">{{ ex.amount|floatformat:2 }} {{ ex.currency }}</td>
+                            <td>
+                                {% if ex.status == 'SUCCESS' %}
+                                    <span class="badge badge-soft-success">Success</span>
+                                {% elif ex.status == 'FAILED' %}
+                                    <span class="badge badge-soft-danger">Failed</span>
+                                {% else %}
+                                    <span class="badge bg-secondary-subtle text-secondary">{{ ex.status }}</span>
+                                {% endif %}
+                            </td>
+                            <td class="small text-muted">
+                                {% if ex.transaction %}
+                                    <code>{{ ex.transaction.reference_code }}</code>
+                                {% elif ex.error_message %}
+                                    <span class="text-danger">{{ ex.error_message }}</span>
+                                {% else %}
+                                    &mdash;
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="5" class="text-center text-muted py-3 small">No automated runs recorded yet.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h5 fw-bold mb-2">Join or Create a Group First</h2>
+    <p class="text-muted mb-3">Recurring demo payments run against a shared group wallet.</p>
+    <a href="{% url 'core:group-dashboard' %}" class="btn btn-primary">Go to Group Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const freqSelect = document.getElementById('recFrequency');
+    const customGroup = document.getElementById('customIntervalGroup');
+    const customInput = document.getElementById('recCustomDays');
+    if (!freqSelect || !customGroup) return;
+
+    function toggleCustomDays() {
+        const isCustom = freqSelect.value === 'CUSTOM';
+        customGroup.style.display = isCustom ? 'block' : 'none';
+        if (customInput) {
+            customInput.required = isCustom;
+        }
+    }
+
+    freqSelect.addEventListener('change', toggleCustomDays);
+    toggleCustomDays();
+})();
+</script>
+{% endblock %}

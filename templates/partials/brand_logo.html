@@ -1,0 +1,10 @@
+{% load static %}
+<span class="sv-brand-mark d-inline-flex align-items-center justify-content-center p-0 overflow-hidden" aria-hidden="true">
+    <img src="{% static 'img/sharepay-logo.svg' %}?v=20261211" alt="SharePay" class="w-100 h-100">
+</span>
+<div>
+    <div class="fw-bold text-white lh-sm {{ title_class|default:'fs-6' }}">SharePay</div>
+    {% if show_tagline|default:True %}
+        <small class="text-white-50 d-block lh-sm" style="font-size: 0.7rem;">Share Money. Manage Together.</small>
+    {% endif %}
+</div>

@@ -1,0 +1,279 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Transaction History | SharePay{% endblock %}
+{% block page_heading %}Transaction History{% endblock %}
+{% block page_subheading %}Immutable group ledger with search, date/member/type filters, CSV &amp; PDF exports, and reversal corrections{% endblock %}
+
+{% block workspace_content %}
+<!-- Filter Toolbar -->
+<div class="sv-card p-3 p-md-4 mb-4">
+    <form method="get" action="{% url 'core:transactions' %}" class="row g-2 align-items-end">
+        <div class="col-md-3">
+            <label for="txSearch" class="form-label small fw-medium mb-1">Search</label>
+            <input type="text" id="txSearch" name="q" value="{{ filters.q }}" class="form-control form-control-sm" placeholder="Tx ID, recipient, reason, memo...">
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="txGroup" class="form-label small fw-medium mb-1">Group</label>
+            <select id="txGroup" name="group" class="form-select form-select-sm">
+                <option value="">All My Groups</option>
+                {% for m in memberships %}
+                    <option value="{{ m.group_id }}" {% if filters.group == m.group_id|stringformat:"s" %}selected{% endif %}>{{ m.group.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="txMember" class="form-label small fw-medium mb-1">Member (Paid By)</label>
+            <select id="txMember" name="member" class="form-select form-select-sm">
+                <option value="">All Members</option>
+                {% for u in member_choices %}
+                    <option value="{{ u.id }}" {% if filters.member == u.id|stringformat:"s" %}selected{% endif %}>{{ u.profile.full_name|default:u.email }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="txTypeFilter" class="form-label small fw-medium mb-1">Transaction Type</label>
+            <select id="txTypeFilter" name="type" class="form-select form-select-sm">
+                <option value="all" {% if filters.type == 'all' %}selected{% endif %}>All Types</option>
+                <option value="DEPOSIT" {% if filters.type == 'DEPOSIT' %}selected{% endif %}>Deposit</option>
+                <option value="PAYOUT" {% if filters.type == 'PAYOUT' %}selected{% endif %}>Payout</option>
+                <option value="REVERSAL" {% if filters.type == 'REVERSAL' %}selected{% endif %}>Reversal Correction</option>
+                <option value="RESERVE" {% if filters.type == 'RESERVE' %}selected{% endif %}>Reserve Hold</option>
+                <option value="RELEASE" {% if filters.type == 'RELEASE' %}selected{% endif %}>Reserve Release</option>
+                <option value="FEE" {% if filters.type == 'FEE' %}selected{% endif %}>Fee</option>
+            </select>
+        </div>
+        <div class="col-6 col-md-3">
+            <label for="txStatusFilter" class="form-label small fw-medium mb-1">Status</label>
+            <select id="txStatusFilter" name="status" class="form-select form-select-sm">
+                <option value="all" {% if filters.status == 'all' %}selected{% endif %}>All Statuses</option>
+                <option value="SETTLED" {% if filters.status == 'SETTLED' %}selected{% endif %}>Settled</option>
+                <option value="RESERVED" {% if filters.status == 'RESERVED' %}selected{% endif %}>Reserved</option>
+                <option value="PENDING" {% if filters.status == 'PENDING' %}selected{% endif %}>Pending</option>
+                <option value="REJECTED" {% if filters.status == 'REJECTED' %}selected{% endif %}>Rejected</option>
+            </select>
+        </div>
+
+        <div class="col-6 col-md-2">
+            <label for="txDateFrom" class="form-label small fw-medium mb-1">From Date</label>
+            <input type="date" id="txDateFrom" name="date_from" value="{{ filters.date_from }}" class="form-control form-control-sm">
+        </div>
+        <div class="col-6 col-md-2">
+            <label for="txDateTo" class="form-label small fw-medium mb-1">To Date</label>
+            <input type="date" id="txDateTo" name="date_to" value="{{ filters.date_to }}" class="form-control form-control-sm">
+        </div>
+        <div class="col-md-8 d-flex flex-wrap gap-2 justify-content-md-end mt-2 mt-md-0">
+            <button type="submit" class="btn btn-sm btn-sv-primary px-3">
+                <i class="bi bi-funnel me-1"></i>Apply Filters
+            </button>
+            <a href="{% url 'core:transactions' %}" class="btn btn-sm btn-outline-secondary">Reset</a>
+            <a href="{% url 'core:export-transactions-csv' %}?q={{ filters.q|urlencode }}&group={{ filters.group|urlencode }}&member={{ filters.member|urlencode }}&type={{ filters.type|urlencode }}&status={{ filters.status|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}" class="btn btn-sm btn-outline-success">
+                <i class="bi bi-filetype-csv me-1"></i>Export CSV
+            </a>
+            <a href="{% url 'core:export-transactions-pdf' %}?q={{ filters.q|urlencode }}&group={{ filters.group|urlencode }}&member={{ filters.member|urlencode }}&type={{ filters.type|urlencode }}&status={{ filters.status|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}" class="btn btn-sm btn-outline-danger">
+                <i class="bi bi-filetype-pdf me-1"></i>Export PDF
+            </a>
+        </div>
+    </form>
+</div>
+
+<!-- Ledger Table -->
+<div class="sv-card p-3 p-md-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <small class="text-muted">
+            Showing <strong>{{ page_obj.paginator.count }}</strong> immutable ledger entr{{ page_obj.paginator.count|pluralize:"y,ies" }}
+        </small>
+        <span class="badge badge-soft-info">
+            <i class="bi bi-lock-fill me-1"></i>Completed Transactions Are Immutable (Use Reversal Entries)
+        </span>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table sv-table align-middle mb-0" id="transactionsTable">
+            <thead>
+                <tr>
+                    <th>Transaction ID</th>
+                    <th>Paid By</th>
+                    <th>Paid To</th>
+                    <th class="text-end">Amount</th>
+                    <th>Reason</th>
+                    <th>Date &amp; Time</th>
+                    <th>Status</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody id="transactionsBody">
+                {% for row in tx_rows %}
+                <tr class="sv-clickable-row" data-tx="{{ row.payload }}">
+                    <td class="fw-semibold text-primary">
+                        <div>{{ row.tx.reference_code }}</div>
+                        <small class="text-muted">{{ row.tx.get_transaction_type_display }}</small>
+                    </td>
+                    <td>
+                        <div class="fw-medium">{{ row.paid_by }}</div>
+                        <small class="text-muted">{{ row.tx.group.name }}</small>
+                    </td>
+                    <td>{{ row.paid_to }}</td>
+                    <td class="text-end fw-bold tabular-nums {% if row.tx.direction == 'CREDIT' %}text-success{% elif row.tx.direction == 'DEBIT' %}text-danger{% endif %}">
+                        {% if row.tx.direction == 'CREDIT' %}+{% elif row.tx.direction == 'DEBIT' %}-{% endif %}{{ row.tx.amount|floatformat:2 }} {{ row.tx.currency }}
+                    </td>
+                    <td>
+                        <span class="badge badge-soft-neutral mb-1">{{ row.reason_text }}</span>
+                        <div class="small text-muted">{{ row.tx.description|truncatechars:48 }}</div>
+                    </td>
+                    <td class="small text-muted text-nowrap">{{ row.tx.created_at|date:"M d, Y H:i" }} UTC</td>
+                    <td>
+                        <span class="badge {% if row.tx.status == 'SETTLED' %}badge-soft-success{% elif row.tx.status == 'RESERVED' %}badge-soft-warning{% elif row.tx.status == 'PENDING' %}badge-soft-info{% else %}badge-soft-danger{% endif %}">
+                            {{ row.tx.get_status_display }}
+                        </span>
+                        {% if row.has_reversal %}
+                            <div><span class="badge badge-soft-danger mt-1">Reversed</span></div>
+                        {% endif %}
+                    </td>
+                    <td class="text-end" data-no-modal="true">
+                        <div class="d-inline-flex gap-1">
+                            <button type="button" class="btn btn-sm btn-light border btn-inspect-tx">Details</button>
+                            {% if row.can_reverse %}
+                                <button
+                                    type="button"
+                                    class="btn btn-sm btn-outline-danger btn-open-reverse"
+                                    data-tx-id="{{ row.tx.id }}"
+                                    data-tx-ref="{{ row.tx.reference_code }}"
+                                    data-tx-amount="{{ row.tx.amount|floatformat:2 }} {{ row.tx.currency }}"
+                                >
+                                    Reverse
+                                </button>
+                            {% endif %}
+                        </div>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8" class="text-center text-muted py-4">No matching ledger transactions found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% if page_obj.has_other_pages %}
+    <nav class="mt-3" aria-label="Ledger pagination">
+        <ul class="pagination pagination-sm justify-content-end mb-0">
+            {% if page_obj.has_previous %}
+                <li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}&q={{ filters.q|urlencode }}&group={{ filters.group|urlencode }}&member={{ filters.member|urlencode }}&type={{ filters.type|urlencode }}&status={{ filters.status|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}">Previous</a></li>
+            {% endif %}
+            <li class="page-item disabled"><span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span></li>
+            {% if page_obj.has_next %}
+                <li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}&q={{ filters.q|urlencode }}&group={{ filters.group|urlencode }}&member={{ filters.member|urlencode }}&type={{ filters.type|urlencode }}&status={{ filters.status|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}">Next</a></li>
+            {% endif %}
+        </ul>
+    </nav>
+    {% endif %}
+</div>
+
+<!-- Ledger Detail Modal -->
+<div class="modal fade" id="txDetailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold">Immutable Ledger Receipt</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body d-grid gap-2 small">
+                <div class="d-flex justify-content-between"><span class="text-muted">Transaction ID</span><strong id="detailTxId"></strong></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Date &amp; Time</span><span id="detailTxTime"></span></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Group</span><span id="detailTxGroup" class="fw-medium"></span></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Paid By</span><span id="detailTxInitiator"></span></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Paid To</span><span id="detailTxPaidTo"></span></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Reason</span><span id="detailTxReason" class="fw-semibold"></span></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Approved By</span><span id="detailTxApprover"></span></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Status</span><span id="detailTxStatus"></span></div>
+                <div class="mt-1"><span class="text-muted d-block">Description</span><div id="detailTxDesc" class="fw-semibold"></div></div>
+                <div class="p-3 bg-light rounded-3 border mt-1">
+                    <div class="mb-1"><strong>Balance Before:</strong> <span id="detailTxBefore" class="tabular-nums"></span></div>
+                    <div><strong>Balance After:</strong> <span id="detailTxAfter" class="tabular-nums"></span></div>
+                </div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Idempotency Key</span><code id="detailTxIdem"></code></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-sv-primary" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Reversal Correction Modal -->
+<div class="modal fade" id="reverseTxModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold">Post Reversal Correction Entry</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post" action="{% url 'core:transactions' %}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reverse_transaction">
+                <input type="hidden" name="transaction_id" id="revTxId">
+                <div class="modal-body d-grid gap-3">
+                    <div class="alert alert-warning small mb-0">
+                        Completed transactions cannot be edited or deleted. Posting a reversal creates a compensating ledger entry for <strong id="revTxRef"></strong> (<span id="revTxAmt"></span>).
+                    </div>
+                    <div>
+                        <label for="revReasonInput" class="form-label fw-medium">Correction / Reversal Reason</label>
+                        <input type="text" name="reversal_reason" id="revReasonInput" class="form-control" placeholder="e.g., Duplicate vendor billing correction" required>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger">Confirm Reversal Entry</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const tbody = document.getElementById("transactionsBody");
+    const detailModal = new bootstrap.Modal(document.getElementById("txDetailModal"));
+    const reverseModal = new bootstrap.Modal(document.getElementById("reverseTxModal"));
+
+    function openDetailFromRow(row) {
+        if (!row) return;
+        const data = JSON.parse(row.dataset.tx);
+        document.getElementById("detailTxId").textContent = data.id;
+        document.getElementById("detailTxTime").textContent = data.time;
+        document.getElementById("detailTxGroup").textContent = data.group;
+        document.getElementById("detailTxInitiator").textContent = data.paid_by;
+        document.getElementById("detailTxPaidTo").textContent = data.paid_to;
+        document.getElementById("detailTxReason").textContent = data.reason;
+        document.getElementById("detailTxApprover").textContent = data.approver;
+        document.getElementById("detailTxStatus").textContent = data.status;
+        document.getElementById("detailTxDesc").textContent = data.desc;
+        document.getElementById("detailTxBefore").textContent = data.before;
+        document.getElementById("detailTxAfter").textContent = data.after;
+        document.getElementById("detailTxIdem").textContent = data.idempotency;
+        detailModal.show();
+    }
+
+    if (tbody) {
+        tbody.addEventListener("click", (e) => {
+            const reverseBtn = e.target.closest(".btn-open-reverse");
+            if (reverseBtn) {
+                document.getElementById("revTxId").value = reverseBtn.dataset.txId;
+                document.getElementById("revTxRef").textContent = reverseBtn.dataset.txRef;
+                document.getElementById("revTxAmt").textContent = reverseBtn.dataset.txAmount;
+                reverseModal.show();
+                return;
+            }
+            const inspectBtn = e.target.closest(".btn-inspect-tx");
+            if (inspectBtn) {
+                openDetailFromRow(inspectBtn.closest("tr[data-tx]"));
+                return;
+            }
+            if (e.target.closest("[data-no-modal]")) return;
+            openDetailFromRow(e.target.closest("tr[data-tx]"));
+        });
+    }
+});
+</script>
+{% endblock %}

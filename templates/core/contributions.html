@@ -1,0 +1,223 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Contributions | SharePay{% endblock %}
+{% block page_heading %}Contribution Management{% endblock %}
+{% block page_subheading %}Submit demo wallet contributions, configure admin approval, and audit contribution history{% endblock %}
+
+{% block workspace_content %}
+{% if active_group and wallet_summary %}
+<!-- Group Switcher & Approval Toggle Banner -->
+<div class="sv-card p-4 mb-4">
+    <div class="row align-items-center g-3">
+        <div class="col-lg-6">
+            <form method="get" action="{% url 'core:contributions' %}" class="d-flex align-items-center gap-2 flex-wrap">
+                <label class="small fw-semibold text-muted mb-0">Active Group:</label>
+                <select name="group" class="form-select form-select-sm w-auto fw-bold" onchange="this.form.submit()">
+                    {% for m in memberships %}
+                        <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>
+                            {{ m.group.name }} ({{ m.group.currency }})
+                        </option>
+                    {% endfor %}
+                </select>
+                <span class="badge {% if require_approval %}badge-soft-warning{% else %}badge-soft-success{% endif %} px-3 py-2">
+                    {% if require_approval %}
+                        Admin Approval Required: ON
+                    {% else %}
+                        Auto-Credit Contributions: ON
+                    {% endif %}
+                </span>
+            </form>
+            <small class="text-muted d-block mt-2">
+                Demo Available Balance: <strong class="tabular-nums">{{ wallet_summary.available_balance|floatformat:2 }} {{ wallet_summary.currency }}</strong>
+                &middot; Total Approved Contributions: <strong class="tabular-nums">{{ wallet_summary.total_contributions|floatformat:2 }} {{ wallet_summary.currency }}</strong>
+            </small>
+        </div>
+
+        <div class="col-lg-6 d-flex flex-wrap justify-content-lg-end gap-2">
+            {% if can_manage_group %}
+            <form method="post" action="{% url 'core:contributions' %}?group={{ active_group.id }}" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="toggle_contribution_approval">
+                <input type="hidden" name="require_contribution_approval" value="{% if require_approval %}false{% else %}true{% endif %}">
+                <button type="submit" class="btn btn-sm {% if require_approval %}btn-outline-success{% else %}btn-outline-warning{% endif %}">
+                    {% if require_approval %}
+                        <i class="bi bi-toggle-on me-1"></i>Disable Contribution Approval
+                    {% else %}
+                        <i class="bi bi-toggle-off me-1"></i>Enable Contribution Approval
+                    {% endif %}
+                </button>
+            </form>
+            {% endif %}
+            <a href="{% url 'core:shared-wallet' %}?group={{ active_group.id }}" class="btn btn-sm btn-sv-primary">Shared Wallet</a>
+        </div>
+    </div>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Left: Member Request Contribution Form -->
+    <div class="col-lg-5">
+        <div class="sv-card p-4 h-100">
+            <h2 class="h5 fw-bold mb-1">Request Demo Contribution</h2>
+            <small class="text-muted d-block mb-3">
+                {% if require_approval %}
+                    Admin approval is enabled: your request waits in the Admin queue until approved.
+                {% else %}
+                    Auto-credit is enabled: approved immediately into the demo group wallet.
+                {% endif %}
+            </small>
+
+            {% if can_contribute %}
+            <form method="post" action="{% url 'core:contributions' %}?group={{ active_group.id }}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="request_contribution">
+                <input type="hidden" name="idempotency_key" value="{{ deposit_form.idempotency_key.value }}">
+                <div class="d-grid gap-3">
+                    <div>
+                        <label for="contribAmount" class="form-label fw-medium">Demo Amount ({{ wallet_summary.currency }})</label>
+                        <input type="number" step="0.01" min="1" name="amount" id="contribAmount" class="form-control tabular-nums" placeholder="200.00" required>
+                    </div>
+                    <div>
+                        <label for="contribMethod" class="form-label fw-medium">Funding Method</label>
+                        <select id="contribMethod" name="payment_method" class="form-select">
+                            <option value="CARD" selected>Demo Card (Instant)</option>
+                            <option value="ACH">Demo Bank ACH</option>
+                            <option value="WIRE">Demo Wire</option>
+                            <option value="UPI">Demo UPI</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="contribNote" class="form-label fw-medium">Contribution Note</label>
+                        <input type="text" name="note" id="contribNote" class="form-control" placeholder="Monthly group pool share">
+                    </div>
+                    <button type="submit" class="btn btn-sv-emerald">
+                        <i class="bi bi-plus-circle me-1"></i>Submit Contribution Request
+                    </button>
+                </div>
+            </form>
+            {% else %}
+            <div class="alert alert-warning mb-0">
+                Read-only Viewers cannot submit contribution requests.
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Right: Pending Contribution Requests Queue -->
+    <div class="col-lg-7">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Pending Contribution Requests ({{ pending_contributions|length }})</h2>
+                    <small class="text-muted">Only approved contributions credit the demo wallet balance</small>
+                </div>
+                <span class="badge badge-soft-warning">{{ pending_contributions|length }} Pending</span>
+            </div>
+
+            <div class="d-grid gap-3">
+                {% for req in pending_contributions %}
+                <div class="border rounded-3 p-3">
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                        <div>
+                            <div class="fw-semibold">{{ req.contributor.profile.full_name|default:req.contributor.email }}</div>
+                            <small class="text-muted">{{ req.contributor.email }} &middot; {{ req.get_payment_method_display }} &middot; {{ req.created_at|date:"M d, Y H:i" }}</small>
+                            {% if req.note %}<div class="small text-muted mt-1">{{ req.note }}</div>{% endif %}
+                        </div>
+                        <span class="fw-bold tabular-nums text-success">+{{ req.amount|floatformat:2 }} {{ req.currency }}</span>
+                    </div>
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top">
+                        <span class="badge badge-soft-warning">{{ req.get_status_display }}</span>
+                        {% if can_manage_group %}
+                        <div class="d-flex gap-2">
+                            <form method="post" action="{% url 'core:contributions' %}?group={{ active_group.id }}" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="approve_contribution">
+                                <input type="hidden" name="contribution_id" value="{{ req.id }}">
+                                <button type="submit" class="btn btn-sm btn-success">Approve &amp; Credit</button>
+                            </form>
+                            <form method="post" action="{% url 'core:contributions' %}?group={{ active_group.id }}" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="reject_contribution">
+                                <input type="hidden" name="contribution_id" value="{{ req.id }}">
+                                <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                            </form>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+                {% empty %}
+                <div class="text-center text-muted py-4 border rounded-3 bg-light">
+                    No contribution requests awaiting approval.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Contribution History Table -->
+<div class="sv-card p-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h2 class="h5 fw-bold mb-0">Contribution History</h2>
+            <small class="text-muted">Complete audit log of requested, approved, and rejected contributions</small>
+        </div>
+        <form method="get" action="{% url 'core:contributions' %}" class="d-flex gap-2 align-items-center">
+            <input type="hidden" name="group" value="{{ active_group.id }}">
+            <select name="status" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+                <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All Statuses</option>
+                <option value="PENDING_APPROVAL" {% if status_filter == 'PENDING_APPROVAL' %}selected{% endif %}>Pending Approval</option>
+                <option value="SETTLED" {% if status_filter == 'SETTLED' %}selected{% endif %}>Settled / Approved</option>
+                <option value="REJECTED" {% if status_filter == 'REJECTED' %}selected{% endif %}>Rejected</option>
+            </select>
+        </form>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table sv-table align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Contributor</th>
+                    <th>Method &amp; Note</th>
+                    <th>Status</th>
+                    <th>Reviewed By</th>
+                    <th class="text-end">Amount</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in contribution_history %}
+                <tr>
+                    <td class="small text-muted">{{ item.created_at|date:"M d, Y H:i" }}</td>
+                    <td>
+                        <div class="fw-medium">{{ item.contributor.profile.full_name|default:item.contributor.email }}</div>
+                        <small class="text-muted">{{ item.contributor.email }}</small>
+                    </td>
+                    <td>
+                        <div class="small fw-medium">{{ item.get_payment_method_display }}</div>
+                        <small class="text-muted">{{ item.note|default:"-" }}</small>
+                    </td>
+                    <td>
+                        <span class="badge {% if item.status == 'SETTLED' %}badge-soft-success{% elif item.status == 'PENDING_APPROVAL' %}badge-soft-warning{% elif item.status == 'REJECTED' %}badge-soft-danger{% else %}badge-soft-info{% endif %}">
+                            {{ item.get_status_display }}
+                        </span>
+                    </td>
+                    <td class="small">{{ item.reviewed_by.email|default:"Auto / Pending" }}</td>
+                    <td class="text-end fw-bold tabular-nums {% if item.status == 'SETTLED' %}text-success{% elif item.status == 'REJECTED' %}text-muted{% endif %}">
+                        +{{ item.amount|floatformat:2 }} {{ item.currency }}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6" class="text-center text-muted py-4">No contribution history found for this filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h4 fw-bold mb-2">No Active Group Selected</h2>
+    <p class="text-muted mb-4">Create or join a shared account group first to manage contributions.</p>
+    <a href="{% url 'core:user-dashboard' %}" class="btn btn-sv-emerald">Go to User Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}

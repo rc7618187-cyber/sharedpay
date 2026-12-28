@@ -1,0 +1,274 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}User Dashboard | SharePay{% endblock %}
+{% block page_heading %}User Dashboard{% endblock %}
+{% block page_subheading %}Live overview across all your shared group accounts{% endblock %}
+
+{% block workspace_content %}
+<!-- KPI Summary Row -->
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <small class="text-muted fw-medium">Total Pooled Across Groups</small>
+                    <div class="h4 fw-bold tabular-nums mt-1 mb-1">${{ total_pooled|floatformat:2 }}</div>
+                    <small class="text-success fw-medium"><i class="bi bi-check-circle me-1"></i>Available balances</small>
+                </div>
+                <div class="sv-kpi-icon bg-primary bg-opacity-10 text-primary"><i class="bi bi-bank"></i></div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <small class="text-muted fw-medium">Your Settled Contributions</small>
+                    <div class="h4 fw-bold tabular-nums mt-1 mb-1">${{ user_contributed|floatformat:2 }}</div>
+                    <small class="text-muted">Across {{ memberships|length }} active group{{ memberships|length|pluralize }}</small>
+                </div>
+                <div class="sv-kpi-icon bg-success bg-opacity-10 text-success"><i class="bi bi-wallet2"></i></div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <small class="text-muted fw-medium">Pending Your Approval</small>
+                    <div class="h4 fw-bold tabular-nums mt-1 mb-1">{{ pending_approval_count }}</div>
+                    <small class="text-warning fw-medium">Requires Group Admin review</small>
+                </div>
+                <div class="sv-kpi-icon bg-warning bg-opacity-10 text-warning"><i class="bi bi-hourglass-split"></i></div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <small class="text-muted fw-medium">KYC &amp; Account Tier</small>
+                    <div class="h4 fw-bold mt-1 mb-1">Tier {{ request.user.profile.kyc_tier|default:1 }}</div>
+                    <small class="text-success fw-medium"><i class="bi bi-patch-check-fill me-1"></i>{{ request.user.profile.get_kyc_status_display|default:"Verified Email" }}</small>
+                </div>
+                <div class="sv-kpi-icon bg-info bg-opacity-10 text-info"><i class="bi bi-shield-check"></i></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Groups & Action Queue -->
+<div class="row g-4">
+    <div class="col-xl-7">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Your Shared Account Groups</h2>
+                    <small class="text-muted">Select a group to inspect members, governance rules, or balances</small>
+                </div>
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#joinGroupModal">
+                        <i class="bi bi-key me-1"></i>Join with Code
+                    </button>
+                    <button type="button" class="btn btn-sv-emerald btn-sm" data-bs-toggle="modal" data-bs-target="#createGroupModal">
+                        <i class="bi bi-plus-lg me-1"></i>Create Group
+                    </button>
+                </div>
+            </div>
+
+            <div class="d-grid gap-3">
+                {% for m in memberships %}
+                <div class="border rounded-3 p-3 d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
+                    <div>
+                        <div class="d-flex align-items-center gap-2 mb-1">
+                            <a href="{% url 'core:group-dashboard' %}?group={{ m.group_id }}" class="fw-bold text-decoration-none text-dark">{{ m.group.name }}</a>
+                            <span class="badge {% if m.role == 'OWNER' %}badge-soft-success{% elif m.role == 'ADMIN' %}badge-soft-info{% else %}badge-soft-neutral{% endif %}">{{ m.get_role_display }}</span>
+                        </div>
+                        <small class="text-muted">
+                            {{ m.group.currency }} &middot; Code: <code>{{ m.group.invitation_code }}</code> &middot; Max {{ m.group.max_members }} members
+                            {% if m.group.description %}&middot; {{ m.group.description|truncatechars:45 }}{% endif %}
+                        </small>
+                    </div>
+                    <div class="d-flex align-items-center gap-3">
+                        <div class="text-md-end">
+                            <div class="fw-bold tabular-nums">{{ m.group.wallet.available_balance|floatformat:2 }} {{ m.group.currency }}</div>
+                            <small class="text-muted">Available</small>
+                        </div>
+                        <a href="{% url 'core:group-dashboard' %}?group={{ m.group_id }}" class="btn btn-sm btn-outline-primary">Open</a>
+                    </div>
+                </div>
+                {% empty %}
+                <div class="text-center py-4 border rounded-3 bg-light">
+                    <p class="text-muted mb-3">You don't belong to any shared account groups yet.</p>
+                    <div class="d-flex justify-content-center gap-2 flex-wrap">
+                        <button type="button" class="btn btn-sv-emerald" data-bs-toggle="modal" data-bs-target="#createGroupModal">
+                            Create Your First Shared Group
+                        </button>
+                        <button type="button" class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#joinGroupModal">
+                            Join with Invitation Code
+                        </button>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <div class="col-xl-5">
+        <div class="sv-card p-4 mb-4">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Pending Approval Queue</h2>
+                    <small class="text-muted">Requests awaiting Group Admin authorization</small>
+                </div>
+                <a href="{% url 'core:payments' %}" class="small fw-semibold text-decoration-none">All Requests</a>
+            </div>
+
+            <div class="d-grid gap-3">
+                {% for req in pending_approvals %}
+                <div class="border rounded-3 p-3">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <div>
+                            <div class="fw-semibold">{{ req.recipient_name }}</div>
+                            <small class="text-muted">{{ req.group.name }} &middot; By {{ req.requested_by.email }}</small>
+                        </div>
+                        <span class="fw-bold tabular-nums">{{ req.amount|floatformat:2 }} {{ req.currency }}</span>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center pt-2 border-top gap-2">
+                        <span class="badge badge-soft-warning">{{ req.get_status_display }}</span>
+                        <div class="d-flex gap-2">
+                            <form method="post" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="approve_payment">
+                                <input type="hidden" name="payment_request_id" value="{{ req.id }}">
+                                <button type="submit" class="btn btn-sm btn-success">Approve</button>
+                            </form>
+                            <form method="post" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="reject_payment">
+                                <input type="hidden" name="payment_request_id" value="{{ req.id }}">
+                                <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+                {% empty %}
+                <div class="text-muted small py-3 text-center border rounded-3 bg-light">
+                    No pending payment approvals right now.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="sv-card p-4">
+            <h2 class="h6 fw-bold mb-3">Quick Banking Actions</h2>
+            <div class="row g-2">
+                <div class="col-6">
+                    <a href="{% url 'core:shared-wallet' %}" class="btn btn-light border w-100 py-3 text-start">
+                        <i class="bi bi-plus-circle-fill text-success d-block fs-5 mb-1"></i>
+                        <span class="fw-semibold d-block small">Deposit Funds</span>
+                    </a>
+                </div>
+                <div class="col-6">
+                    <a href="{% url 'core:payments' %}" class="btn btn-light border w-100 py-3 text-start">
+                        <i class="bi bi-send-fill text-primary d-block fs-5 mb-1"></i>
+                        <span class="fw-semibold d-block small">Request Payout</span>
+                    </a>
+                </div>
+                <div class="col-6">
+                    <a href="{% url 'core:transactions' %}" class="btn btn-light border w-100 py-3 text-start">
+                        <i class="bi bi-file-earmark-spreadsheet text-info d-block fs-5 mb-1"></i>
+                        <span class="fw-semibold d-block small">View Ledger</span>
+                    </a>
+                </div>
+                <div class="col-6">
+                    <a href="{% url 'core:profile' %}" class="btn btn-light border w-100 py-3 text-start">
+                        <i class="bi bi-shield-lock text-warning d-block fs-5 mb-1"></i>
+                        <span class="fw-semibold d-block small">Profile &amp; 2FA</span>
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Create Group Modal -->
+<div class="modal fade" id="createGroupModal" tabindex="-1" aria-labelledby="createGroupModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold" id="createGroupModalLabel">Create Shared Account Group</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post" action="{% url 'core:user-dashboard' %}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="create_group">
+                <div class="modal-body d-grid gap-3">
+                    <div>
+                        <label for="newGroupName" class="form-label fw-medium">Group Name</label>
+                        <input type="text" name="name" class="form-control" id="newGroupName" placeholder="e.g., Summer EuroTrip 2026" required>
+                    </div>
+                    <div class="row g-2">
+                        <div class="col-6 col-md-3">
+                            <label for="newGroupCurrency" class="form-label fw-medium">Currency</label>
+                            <select id="newGroupCurrency" name="currency" class="form-select">
+                                <option value="USD" selected>USD ($)</option>
+                                <option value="EUR">EUR (&euro;)</option>
+                                <option value="GBP">GBP (&pound;)</option>
+                                <option value="INR">INR (&#8377;)</option>
+                            </select>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="newGroupMaxMembers" class="form-label fw-medium">Capacity (10-20)</label>
+                            <input type="number" min="10" max="20" name="max_members" class="form-control" id="newGroupMaxMembers" value="20" required>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="newGroupTarget" class="form-label fw-medium">Target Goal</label>
+                            <input type="number" step="0.01" min="0" name="target_amount" class="form-control" id="newGroupTarget" value="5000">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label for="newGroupAutoLimit" class="form-label fw-medium">Auto-Approve</label>
+                            <input type="number" step="0.01" min="0" name="auto_approve_limit" class="form-control" id="newGroupAutoLimit" value="50" required>
+                        </div>
+                    </div>
+                    <div>
+                        <label for="newGroupPurpose" class="form-label fw-medium">Purpose / Description</label>
+                        <input type="text" name="description" class="form-control" id="newGroupPurpose" placeholder="Shared travel & accommodation pool">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sv-emerald">Create Group Wallet</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Join Group by Invitation Code Modal -->
+<div class="modal fade" id="joinGroupModal" tabindex="-1" aria-labelledby="joinGroupModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold" id="joinGroupModalLabel">Join Group with Invitation Code</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post" action="{% url 'core:user-dashboard' %}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="join_group">
+                <div class="modal-body d-grid gap-3">
+                    <div>
+                        <label for="joinInviteCode" class="form-label fw-medium">Group Invitation Code</label>
+                        <input type="text" name="invitation_code" class="form-control form-control-lg text-uppercase" id="joinInviteCode" placeholder="e.g., SV-A1B2C3D4" required>
+                        <small class="text-muted">Ask the Group Owner or Administrator for the group's unique invitation code.</small>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sv-primary">Join Shared Group</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

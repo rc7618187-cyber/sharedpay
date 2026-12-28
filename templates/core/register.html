@@ -1,0 +1,176 @@
+{% extends 'base.html' %}
+
+{% block title %}Create Account | SharePay{% endblock %}
+
+{% block layout %}
+<div class="min-vh-100 d-flex flex-column flex-lg-row">
+    <div class="sv-auth-aside col-lg-5 p-4 p-md-5 d-flex flex-column justify-content-between">
+        <div>
+            <a href="{% url 'core:home' %}" class="d-inline-flex align-items-center gap-2 text-decoration-none text-white fw-bold mb-5">
+                {% include 'partials/brand_logo.html' with title_class='fs-5' %}
+            </a>
+            <h1 class="h2 fw-bold mb-3">Open your group banking profile in minutes</h1>
+            <p class="text-white-50 mb-4">
+                Start creating shared wallets, inviting co-admins, and automating transparent group payouts.
+            </p>
+            <ul class="list-unstyled d-grid gap-3 small text-white-50">
+                <li><i class="bi bi-check2-circle text-success me-2"></i>Verified email activation before workspace access</li>
+                <li><i class="bi bi-check2-circle text-success me-2"></i>Configurable auto-approval and multi-sig rules</li>
+                <li><i class="bi bi-check2-circle text-success me-2"></i>Real-time statement downloads (CSV)</li>
+            </ul>
+        </div>
+
+        <div class="small text-white-50 mt-4">
+            Already registered? <a href="{% url 'core:login' %}" class="text-white fw-semibold">Sign in here</a>
+        </div>
+    </div>
+
+    <div class="col-lg-7 d-flex align-items-center justify-content-center p-4 p-md-5 bg-white">
+        <div class="w-100" style="max-width: 520px;">
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <div>
+                    <h2 class="h3 fw-bold mb-1">Create Account</h2>
+                    <p class="text-muted mb-0 small">Set up your verified identity for group wallets</p>
+                </div>
+                <a href="{% url 'core:home' %}" class="btn btn-sm btn-outline-secondary">
+                    <i class="bi bi-house me-1"></i>Home
+                </a>
+            </div>
+
+            {% include 'partials/messages.html' %}
+
+            {% if form.non_field_errors %}
+                <div class="alert alert-danger" role="alert">
+                    {% for err in form.non_field_errors %}<div>{{ err }}</div>{% endfor %}
+                </div>
+            {% endif %}
+
+            <form method="post" action="{% url 'core:register' %}" id="registerForm" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label for="regFirstName" class="form-label fw-medium">First name</label>
+                        <input type="text" name="first_name" class="form-control {% if form.first_name.errors %}is-invalid{% endif %}" id="regFirstName" value="{{ form.first_name.value|default:'' }}" placeholder="Alex" required>
+                        {% if form.first_name.errors %}<div class="invalid-feedback d-block">{{ form.first_name.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-6">
+                        <label for="regLastName" class="form-label fw-medium">Last name</label>
+                        <input type="text" name="last_name" class="form-control {% if form.last_name.errors %}is-invalid{% endif %}" id="regLastName" value="{{ form.last_name.value|default:'' }}" placeholder="Morgan" required>
+                        {% if form.last_name.errors %}<div class="invalid-feedback d-block">{{ form.last_name.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-12">
+                        <label for="regEmail" class="form-label fw-medium">Work or personal email</label>
+                        <input type="email" name="email" class="form-control {% if form.email.errors %}is-invalid{% endif %}" id="regEmail" value="{{ form.email.value|default:'' }}" placeholder="alex.morgan@example.com" required>
+                        {% if form.email.errors %}<div class="invalid-feedback d-block">{{ form.email.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-6">
+                        <label for="regPhone" class="form-label fw-medium">Mobile number</label>
+                        <input type="tel" name="phone_number" class="form-control {% if form.phone_number.errors %}is-invalid{% endif %}" id="regPhone" value="{{ form.phone_number.value|default:'' }}" placeholder="+1 555 234 5678" required>
+                        {% if form.phone_number.errors %}<div class="invalid-feedback d-block">{{ form.phone_number.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-6">
+                        <label for="regCurrency" class="form-label fw-medium">Primary currency</label>
+                        <select class="form-select" name="default_currency" id="regCurrency" required>
+                            <option value="USD" {% if form.default_currency.value == 'USD' or not form.default_currency.value %}selected{% endif %}>USD ($)</option>
+                            <option value="EUR" {% if form.default_currency.value == 'EUR' %}selected{% endif %}>EUR (&euro;)</option>
+                            <option value="GBP" {% if form.default_currency.value == 'GBP' %}selected{% endif %}>GBP (&pound;)</option>
+                            <option value="INR" {% if form.default_currency.value == 'INR' %}selected{% endif %}>INR (&#8377;)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="regPassword" class="form-label fw-medium">Password</label>
+                        <div class="input-group">
+                            <input type="password" name="password" class="form-control {% if form.password.errors %}is-invalid{% endif %}" id="regPassword" minlength="8" required>
+                            <button class="btn btn-outline-secondary" type="button" data-toggle-password="regPassword" aria-label="Toggle password visibility">
+                                <i class="bi bi-eye"></i>
+                            </button>
+                        </div>
+                        {% if form.password.errors %}
+                            <div class="invalid-feedback d-block">{{ form.password.errors|join:" " }}</div>
+                        {% endif %}
+                        <div class="progress mt-2" style="height: 5px;">
+                            <div id="pwdStrengthBar" class="progress-bar bg-danger" style="width: 0%;"></div>
+                        </div>
+                        <small id="pwdStrengthLabel" class="text-muted" style="font-size: 0.75rem;">Minimum 8 characters, non-common password</small>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="regConfirmPassword" class="form-label fw-medium">Confirm password</label>
+                        <input type="password" name="confirm_password" class="form-control {% if form.confirm_password.errors %}is-invalid{% endif %}" id="regConfirmPassword" minlength="8" required>
+                        {% if form.confirm_password.errors %}
+                            <div class="invalid-feedback d-block">{{ form.confirm_password.errors.0 }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input class="form-check-input {% if form.accept_terms.errors %}is-invalid{% endif %}" type="checkbox" name="accept_terms" id="regTerms" {% if form.accept_terms.value %}checked{% endif %} required>
+                            <label class="form-check-label small text-muted" for="regTerms">
+                                I agree to the SharePay Governance Policy and Financial Compliance Terms.
+                            </label>
+                            {% if form.accept_terms.errors %}
+                                <div class="invalid-feedback d-block">{{ form.accept_terms.errors.0 }}</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="d-grid mt-4">
+                    <button type="submit" class="btn btn-sv-emerald btn-lg">Create SharePay Account</button>
+                </div>
+            </form>
+
+            <p class="text-center text-muted small mt-4 mb-0">
+                Already have an account? <a href="{% url 'core:login' %}" class="fw-semibold text-decoration-none">Sign in</a>
+            </p>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const pwdInput = document.getElementById("regPassword");
+    const confirmInput = document.getElementById("regConfirmPassword");
+    const strengthBar = document.getElementById("pwdStrengthBar");
+    const strengthLabel = document.getElementById("pwdStrengthLabel");
+    const registerForm = document.getElementById("registerForm");
+
+    if (pwdInput) {
+        pwdInput.addEventListener("input", () => {
+            const val = pwdInput.value;
+            let score = 0;
+            if (val.length >= 8) score += 25;
+            if (/[A-Z]/.test(val)) score += 25;
+            if (/[0-9]/.test(val)) score += 25;
+            if (/[^A-Za-z0-9]/.test(val)) score += 25;
+
+            strengthBar.style.width = `${score}%`;
+            if (score <= 25) {
+                strengthBar.className = "progress-bar bg-danger";
+                strengthLabel.textContent = "Strength: Weak";
+            } else if (score <= 75) {
+                strengthBar.className = "progress-bar bg-warning";
+                strengthLabel.textContent = "Strength: Moderate";
+            } else {
+                strengthBar.className = "progress-bar bg-success";
+                strengthLabel.textContent = "Strength: Strong";
+            }
+        });
+    }
+
+    if (registerForm) {
+        registerForm.addEventListener("submit", (e) => {
+            if (pwdInput.value !== confirmInput.value) {
+                confirmInput.setCustomValidity("Passwords do not match");
+            } else {
+                confirmInput.setCustomValidity("");
+            }
+            if (!registerForm.checkValidity()) {
+                e.preventDefault();
+                registerForm.classList.add("was-validated");
+            }
+        });
+    }
+});
+</script>
+{% endblock %}

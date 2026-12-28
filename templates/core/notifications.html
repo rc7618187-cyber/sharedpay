@@ -1,0 +1,176 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Notifications | SharePay{% endblock %}
+{% block page_heading %}In-App Notification Center{% endblock %}
+{% block page_subheading %}Real-time alerts for invitations, contributions, approvals, demo payments, limits, recurring schedules, and announcements{% endblock %}
+
+{% block workspace_content %}
+<div class="row g-4">
+    <!-- Left / Main Column: Notification Feed & Category Filters -->
+    <div class="{% if admin_memberships %}col-lg-8{% else %}col-12{% endif %}">
+        <div class="sv-card p-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">
+                        Your Notifications
+                        {% if unread_total %}
+                            <span class="badge bg-primary ms-1">{{ unread_total }} Unread</span>
+                        {% endif %}
+                    </h2>
+                    <small class="text-muted">Filter by alert category or mark notifications as read</small>
+                </div>
+
+                {% if unread_total %}
+                    <form method="post" action="{% url 'core:notifications' %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="mark_all_read">
+                        <button type="submit" class="btn btn-sm btn-outline-primary fw-semibold">
+                            <i class="bi bi-check2-all me-1"></i>Mark All as Read
+                        </button>
+                    </form>
+                {% endif %}
+            </div>
+
+            <!-- Category Filter Pills -->
+            <div class="d-flex flex-wrap gap-1 mb-4">
+                <a href="{% url 'core:notifications' %}?category=all" class="btn btn-sm {% if selected_category == 'all' %}btn-dark{% else %}btn-outline-secondary{% endif %}">All</a>
+                <a href="{% url 'core:notifications' %}?category=unread" class="btn btn-sm {% if selected_category == 'unread' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Unread</a>
+                <a href="{% url 'core:notifications' %}?category=INVITE" class="btn btn-sm {% if selected_category == 'INVITE' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Invitations</a>
+                <a href="{% url 'core:notifications' %}?category=DEPOSIT" class="btn btn-sm {% if selected_category == 'DEPOSIT' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Contributions</a>
+                <a href="{% url 'core:notifications' %}?category=APPROVAL" class="btn btn-sm {% if selected_category == 'APPROVAL' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Approvals</a>
+                <a href="{% url 'core:notifications' %}?category=PAYMENT_SUCCESS" class="btn btn-sm {% if selected_category == 'PAYMENT_SUCCESS' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Payment Success</a>
+                <a href="{% url 'core:notifications' %}?category=PAYMENT_FAILED" class="btn btn-sm {% if selected_category == 'PAYMENT_FAILED' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Payment Failed</a>
+                <a href="{% url 'core:notifications' %}?category=RECURRING" class="btn btn-sm {% if selected_category == 'RECURRING' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Recurring</a>
+                <a href="{% url 'core:notifications' %}?category=LIMIT_WARNING" class="btn btn-sm {% if selected_category == 'LIMIT_WARNING' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Limit Warnings</a>
+                <a href="{% url 'core:notifications' %}?category=ANNOUNCEMENT" class="btn btn-sm {% if selected_category == 'ANNOUNCEMENT' %}btn-dark{% else %}btn-outline-secondary{% endif %}">Announcements</a>
+            </div>
+
+            <!-- Notification List -->
+            <div class="d-flex flex-column gap-2">
+                {% for n in notifications_list %}
+                <div class="border rounded-3 p-3 {% if not n.is_read %}bg-light border-primary-subtle{% else %}bg-white{% endif %}">
+                    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+                        <div class="d-flex align-items-start gap-2">
+                            <span class="mt-1">
+                                {% if n.notification_type == 'PAYMENT_SUCCESS' or n.notification_type == 'RECURRING_SUCCESS' %}
+                                    <i class="bi bi-check-circle-fill text-success"></i>
+                                {% elif n.notification_type == 'PAYMENT_FAILED' or n.notification_type == 'RECURRING_FAILED' %}
+                                    <i class="bi bi-x-octagon-fill text-danger"></i>
+                                {% elif n.notification_type == 'LIMIT_WARNING' %}
+                                    <i class="bi bi-exclamation-triangle-fill text-warning"></i>
+                                {% elif n.notification_type == 'ANNOUNCEMENT' %}
+                                    <i class="bi bi-megaphone-fill text-primary"></i>
+                                {% elif n.notification_type == 'RECURRING_UPCOMING' %}
+                                    <i class="bi bi-alarm-fill text-info"></i>
+                                {% elif n.notification_type == 'INVITE' %}
+                                    <i class="bi bi-envelope-paper-fill text-primary"></i>
+                                {% elif n.notification_type == 'DEPOSIT' %}
+                                    <i class="bi bi-piggy-bank-fill text-success"></i>
+                                {% elif n.notification_type == 'APPROVAL' or n.notification_type == 'PAYMENT_REQUEST' %}
+                                    <i class="bi bi-shield-check text-primary"></i>
+                                {% else %}
+                                    <i class="bi bi-bell-fill text-secondary"></i>
+                                {% endif %}
+                            </span>
+                            <div>
+                                <div class="d-flex flex-wrap align-items-center gap-2">
+                                    <span class="fw-semibold">{{ n.title }}</span>
+                                    <span class="badge bg-secondary-subtle text-secondary">{{ n.get_notification_type_display }}</span>
+                                    {% if n.group %}
+                                        <span class="badge bg-light text-dark border">{{ n.group.name }}</span>
+                                    {% endif %}
+                                    {% if not n.is_read %}
+                                        <span class="badge bg-primary">New</span>
+                                    {% endif %}
+                                </div>
+                                <p class="text-muted small mb-1 mt-1">{{ n.message }}</p>
+                                <small class="text-muted" style="font-size: 0.75rem;">
+                                    {{ n.created_at|date:"M d, Y H:i" }}
+                                    {% if n.is_read and n.read_at %}
+                                        &bull; Read {{ n.read_at|date:"M d, H:i" }}
+                                    {% endif %}
+                                </small>
+                            </div>
+                        </div>
+
+                        <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                            {% if n.action_url %}
+                                <a href="{{ n.action_url }}" class="btn btn-sm btn-outline-secondary">Open</a>
+                            {% endif %}
+                            {% if not n.is_read %}
+                                <form method="post" action="{{ request.get_full_path }}">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="mark_one_read">
+                                    <input type="hidden" name="notification_id" value="{{ n.id }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-primary">Mark Read</button>
+                                </form>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% empty %}
+                <div class="text-center text-muted py-5">
+                    <i class="bi bi-bell-slash fs-2 d-block mb-2"></i>
+                    No notifications found for this filter.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    {% if admin_memberships %}
+    <!-- Right Column: Group Announcements Composer (Owner/Admin Only) -->
+    <div class="col-lg-4">
+        <div class="sv-card p-4">
+            <h2 class="h5 fw-bold mb-1">Broadcast Group Announcement</h2>
+            <small class="text-muted d-block mb-3">Send an announcement notification to every active member in a group you administer</small>
+
+            <form method="post" action="{% url 'core:notifications' %}" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="post_announcement">
+
+                <div class="mb-3">
+                    <label for="annGroup" class="form-label fw-medium">Target Group</label>
+                    <select id="annGroup" name="group_id" class="form-select" required>
+                        {% for m in admin_memberships %}
+                            <option value="{{ m.group_id }}">{{ m.group.name }} ({{ m.get_role_display }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="mb-3">
+                    <label for="annTitle" class="form-label fw-medium">Announcement Title</label>
+                    <input
+                        type="text"
+                        id="annTitle"
+                        name="title"
+                        class="form-control"
+                        placeholder="e.g., Monthly Rent Collection Window"
+                        value="{{ announcement_form.title.value|default:'' }}"
+                        required
+                    >
+                </div>
+
+                <div class="mb-3">
+                    <label for="annMsg" class="form-label fw-medium">Message</label>
+                    <textarea
+                        id="annMsg"
+                        name="message"
+                        rows="4"
+                        class="form-control"
+                        placeholder="Share important updates or reminders with group members..."
+                        required
+                    >{{ announcement_form.message.value|default:'' }}</textarea>
+                </div>
+
+                <div class="d-grid">
+                    <button type="submit" class="btn btn-primary fw-semibold">
+                        <i class="bi bi-megaphone me-1"></i>Send Group Announcement
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

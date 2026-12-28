@@ -1,0 +1,15 @@
+[Unit]
+Description=SharePay Celery Worker Service
+After=network.target redis-server.service postgresql.service
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/sharepay
+EnvironmentFile=/var/www/sharepay/.env
+ExecStart=/var/www/sharepay/.venv/bin/celery -A config worker --loglevel=info
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

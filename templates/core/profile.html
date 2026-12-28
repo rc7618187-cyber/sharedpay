@@ -1,0 +1,202 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}User Profile & Settings | SharePay{% endblock %}
+{% block page_heading %}{% if is_self %}User Profile &amp; Security{% else %}Admin Profile Management{% endif %}{% endblock %}
+{% block page_subheading %}{% if is_self %}Manage your identity, profile picture, email, password, and account settings{% else %}Authorized administrator view for {{ target_user.email }}{% endif %}{% endblock %}
+
+{% block workspace_content %}
+{% if not is_self %}
+<div class="alert alert-warning d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <i class="bi bi-shield-lock-fill me-2"></i>
+        <strong>Administrator Mode:</strong> Viewing and managing profile for <strong>{{ target_user.email }}</strong>.
+    </div>
+    <a href="{% url 'core:admin-dashboard' %}" class="btn btn-sm btn-outline-dark">Back to Admin Portal</a>
+</div>
+{% endif %}
+
+<div class="row g-4">
+    <!-- Left Identity & KYC Column -->
+    <div class="col-lg-4">
+        <div class="sv-card p-4 text-center mb-4">
+            {% if profile.profile_picture %}
+                <img
+                    src="{{ profile.profile_picture.url }}"
+                    alt="{{ profile.full_name }}"
+                    class="rounded-circle object-fit-cover mx-auto mb-3 border shadow-sm"
+                    style="width: 88px; height: 88px;"
+                >
+            {% else %}
+                <div class="sv-avatar-lg mx-auto mb-3" style="width: 88px; height: 88px; font-size: 1.7rem;">
+                    {{ profile.full_name|slice:":1"|upper }}
+                </div>
+            {% endif %}
+
+            <h2 class="h5 fw-bold mb-1" id="profileDisplayName">{{ profile.full_name }}</h2>
+            <p class="text-muted small mb-3">{{ target_user.email }}</p>
+            <div class="d-flex justify-content-center gap-2 mb-3 flex-wrap">
+                {% if target_user.is_email_verified %}
+                    <span class="badge badge-soft-success px-3 py-2"><i class="bi bi-patch-check-fill me-1"></i>Email Verified</span>
+                {% else %}
+                    <span class="badge badge-soft-warning px-3 py-2">Email Unverified</span>
+                {% endif %}
+                <span class="badge badge-soft-info px-3 py-2">KYC Tier {{ profile.kyc_tier }} ({{ profile.get_kyc_status_display }})</span>
+            </div>
+            <div class="border-top pt-3 text-start small d-grid gap-2">
+                <div class="d-flex justify-content-between"><span class="text-muted">Platform Role</span><strong>{{ target_user.get_platform_role_display }}</strong></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Member Since</span><strong>{{ target_user.created_at|date:"M Y" }}</strong></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">2FA Protection</span><strong class="{% if target_user.mfa_enabled %}text-success{% else %}text-muted{% endif %}">{% if target_user.mfa_enabled %}Enabled{% else %}Disabled{% endif %}</strong></div>
+                <div class="d-flex justify-content-between"><span class="text-muted">Default Currency</span><strong>{{ profile.default_currency }}</strong></div>
+            </div>
+        </div>
+
+        <div class="sv-card p-4">
+            <h3 class="h6 fw-bold mb-3">Linked Payout Account</h3>
+            {% if profile.payout_bank_name %}
+                <div class="border rounded-3 p-3 d-flex justify-content-between align-items-center">
+                    <div>
+                        <div class="fw-semibold small">{{ profile.payout_bank_name }} &bull;&bull;&bull;&bull; {{ profile.payout_account_last4|default:"0000" }}</div>
+                        <small class="text-muted">Primary {{ profile.default_currency }} Rail</small>
+                    </div>
+                    <span class="badge badge-soft-success">Saved</span>
+                </div>
+            {% else %}
+                <p class="text-muted small mb-0">No payout bank configured yet. Set one under Account Settings.</p>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Right Forms & Security Controls -->
+    <div class="col-lg-8 d-grid gap-4">
+        <!-- Personal Info & Profile Picture -->
+        <div class="sv-card p-4">
+            <h3 class="h5 fw-bold mb-3">Personal Information &amp; Profile Picture</h3>
+            <form method="post" enctype="multipart/form-data" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_profile">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label for="profName" class="form-label fw-medium">Full Name</label>
+                        <input type="text" name="full_name" class="form-control {% if profile_form.full_name.errors %}is-invalid{% endif %}" id="profName" value="{{ profile_form.full_name.value|default:profile.full_name }}" required>
+                        {% if profile_form.full_name.errors %}<div class="invalid-feedback d-block">{{ profile_form.full_name.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-6">
+                        <label for="profEmail" class="form-label fw-medium">Email Address</label>
+                        <input type="email" name="email" class="form-control {% if profile_form.email.errors %}is-invalid{% endif %}" id="profEmail" value="{{ profile_form.email.value|default:target_user.email }}" required>
+                        {% if profile_form.email.errors %}<div class="invalid-feedback d-block">{{ profile_form.email.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-6">
+                        <label for="profPhone" class="form-label fw-medium">Phone Number</label>
+                        <input type="tel" name="phone_number" class="form-control {% if profile_form.phone_number.errors %}is-invalid{% endif %}" id="profPhone" value="{{ profile_form.phone_number.value|default:profile.phone_number }}">
+                        {% if profile_form.phone_number.errors %}<div class="invalid-feedback d-block">{{ profile_form.phone_number.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-6">
+                        <label for="profPicture" class="form-label fw-medium">Profile Picture (PNG/JPG/WEBP, max 2MB)</label>
+                        <input type="file" name="profile_picture" class="form-control {% if profile_form.profile_picture.errors %}is-invalid{% endif %}" id="profPicture" accept="image/png,image/jpeg,image/webp">
+                        {% if profile_form.profile_picture.errors %}<div class="invalid-feedback d-block">{{ profile_form.profile_picture.errors.0 }}</div>{% endif %}
+                        {% if profile.profile_picture %}
+                            <div class="form-check mt-2">
+                                <input class="form-check-input" type="checkbox" name="remove_picture" id="removePictureCheck">
+                                <label class="form-check-label small text-danger" for="removePictureCheck">Remove current profile picture</label>
+                            </div>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="text-end mt-3">
+                    <button type="submit" class="btn btn-sv-primary">Save Profile Changes</button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Account Settings -->
+        <div class="sv-card p-4">
+            <h3 class="h5 fw-bold mb-3">Account Settings &amp; Preferences</h3>
+            <form method="post" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_settings">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label for="setCurrency" class="form-label fw-medium">Default Currency</label>
+                        <select id="setCurrency" name="default_currency" class="form-select">
+                            {% for code, label in settings_form.fields.default_currency.choices %}
+                                <option value="{{ code }}" {% if profile.default_currency == code %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="setTimezone" class="form-label fw-medium">Timezone</label>
+                        <select id="setTimezone" name="timezone" class="form-select">
+                            {% for code, label in settings_form.fields.timezone.choices %}
+                                <option value="{{ code }}" {% if profile.timezone == code %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="setBankName" class="form-label fw-medium">Payout Bank Name</label>
+                        <input type="text" name="payout_bank_name" id="setBankName" class="form-control" value="{{ settings_form.payout_bank_name.value|default:profile.payout_bank_name }}" placeholder="e.g., Chase Bank">
+                    </div>
+                    <div class="col-md-6">
+                        <label for="setBankLast4" class="form-label fw-medium">Account Last 4 Digits</label>
+                        <input type="text" name="payout_account_last4" id="setBankLast4" maxlength="4" class="form-control {% if settings_form.payout_account_last4.errors %}is-invalid{% endif %}" value="{{ settings_form.payout_account_last4.value|default:profile.payout_account_last4 }}" placeholder="4821">
+                        {% if settings_form.payout_account_last4.errors %}<div class="invalid-feedback d-block">{{ settings_form.payout_account_last4.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-12">
+                        <div class="p-3 bg-light rounded-3 d-grid gap-2">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="mfa_enabled" id="setMfa" {% if target_user.mfa_enabled %}checked{% endif %}>
+                                <label class="form-check-label fw-medium" for="setMfa">Enable Two-Factor Authentication (2FA)</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="notify_deposits" id="setNotifyDeposits" {% if profile.notify_deposits %}checked{% endif %}>
+                                <label class="form-check-label small" for="setNotifyDeposits">Email notifications for wallet deposits</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="notify_approvals" id="setNotifyApprovals" {% if profile.notify_approvals %}checked{% endif %}>
+                                <label class="form-check-label small" for="setNotifyApprovals">Email notifications for payment approvals</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="notify_security" id="setNotifySecurity" {% if profile.notify_security %}checked{% endif %}>
+                                <label class="form-check-label small" for="setNotifySecurity">Security &amp; sign-in alerts</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="text-end mt-3">
+                    <button type="submit" class="btn btn-sv-emerald">Save Account Settings</button>
+                </div>
+            </form>
+        </div>
+
+        {% if is_self %}
+        <!-- Change Password -->
+        <div class="sv-card p-4">
+            <h3 class="h5 fw-bold mb-3">Change Password</h3>
+            <form method="post" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_password">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label for="curPwd" class="form-label small fw-medium">Current Password</label>
+                        <input type="password" name="current_password" class="form-control {% if password_form.current_password.errors %}is-invalid{% endif %}" id="curPwd" required>
+                        {% if password_form.current_password.errors %}<div class="invalid-feedback d-block">{{ password_form.current_password.errors.0 }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-4">
+                        <label for="newPwd" class="form-label small fw-medium">New Password</label>
+                        <input type="password" name="new_password" class="form-control {% if password_form.new_password.errors %}is-invalid{% endif %}" id="newPwd" minlength="8" required>
+                        {% if password_form.new_password.errors %}<div class="invalid-feedback d-block">{{ password_form.new_password.errors|join:" " }}</div>{% endif %}
+                    </div>
+                    <div class="col-md-4">
+                        <label for="confirmNewPwd" class="form-label small fw-medium">Confirm New Password</label>
+                        <input type="password" name="confirm_new_password" class="form-control {% if password_form.confirm_new_password.errors %}is-invalid{% endif %}" id="confirmNewPwd" minlength="8" required>
+                        {% if password_form.confirm_new_password.errors %}<div class="invalid-feedback d-block">{{ password_form.confirm_new_password.errors.0 }}</div>{% endif %}
+                    </div>
+                </div>
+                <div class="text-end mt-3">
+                    <button type="submit" class="btn btn-outline-primary">Update Password</button>
+                </div>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

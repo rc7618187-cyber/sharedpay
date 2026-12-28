@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+
+{% block title %}Email Verification | SharePay{% endblock %}
+
+{% block layout %}
+<div class="min-vh-100 d-flex align-items-center justify-content-center p-4 bg-light">
+    <div class="sv-card p-4 p-md-5 text-center w-100" style="max-width: 480px;">
+        {% if verified %}
+            <div class="sv-kpi-icon bg-success bg-opacity-10 text-success mx-auto mb-3" style="width: 64px; height: 64px; font-size: 1.8rem;">
+                <i class="bi bi-patch-check-fill"></i>
+            </div>
+            <h1 class="h3 fw-bold mb-2">Email Verified</h1>
+            <p class="text-muted mb-4">
+                Your address <strong>{{ verified_user.email }}</strong> is now verified. You can sign in to access your shared wallets.
+            </p>
+            <a href="{% url 'core:login' %}" class="btn btn-sv-emerald btn-lg w-100">Continue to Sign In</a>
+        {% else %}
+            <div class="sv-kpi-icon bg-danger bg-opacity-10 text-danger mx-auto mb-3" style="width: 64px; height: 64px; font-size: 1.8rem;">
+                <i class="bi bi-exclamation-octagon-fill"></i>
+            </div>
+            <h1 class="h3 fw-bold mb-2">Verification Link Invalid or Expired</h1>
+            <p class="text-muted mb-4">
+                This verification link has expired or was already used. Request a fresh verification link below.
+            </p>
+            <div class="d-grid gap-2">
+                <a href="{% url 'core:resend-verification' %}" class="btn btn-sv-primary">Resend Verification Email</a>
+                <a href="{% url 'core:login' %}" class="btn btn-outline-secondary">Back to Sign In</a>
+            </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

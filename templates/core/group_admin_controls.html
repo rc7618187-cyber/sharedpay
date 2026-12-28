@@ -1,0 +1,220 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Group Admin Controls | SharePay{% endblock %}
+{% block page_heading %}Group Administrator Controls{% endblock %}
+{% block page_subheading %}Configure spending limits, member payment access, contribution approvals, member spending, and wallet freezes{% endblock %}
+
+{% block workspace_content %}
+{% if active_group and limit %}
+<!-- Top Group Bar & Freeze Group Transactions -->
+<div class="sv-card p-4 mb-4">
+    <div class="row align-items-center g-3">
+        <div class="col-lg-6">
+            <form method="get" action="{% url 'core:group-admin-controls' %}" class="d-flex align-items-center gap-2 flex-wrap">
+                <label class="small fw-semibold text-muted mb-0">Managed Group:</label>
+                <select name="group" class="form-select form-select-sm w-auto fw-bold" onchange="this.form.submit()">
+                    {% for m in admin_memberships %}
+                        <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>
+                            {{ m.group.name }} ({{ m.get_role_display }})
+                        </option>
+                    {% endfor %}
+                </select>
+                <span class="badge {% if active_group.wallet.status == 'ACTIVE' %}badge-soft-success{% else %}badge-soft-danger{% endif %} px-3 py-2">
+                    Transactions: {{ active_group.wallet.status }}
+                </span>
+            </form>
+        </div>
+        <div class="col-lg-6 d-flex flex-wrap justify-content-lg-end gap-2">
+            <a href="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-primary">
+                <i class="bi bi-people me-1"></i>Manage Members
+            </a>
+            <a href="{% url 'core:contributions' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-secondary">
+                <i class="bi bi-piggy-bank me-1"></i>Contributions
+            </a>
+            <form method="post" action="{% url 'core:group-admin-controls' %}?group={{ active_group.id }}" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="toggle_group_freeze">
+                <button type="submit" class="btn btn-sm {% if active_group.wallet.status == 'FROZEN' %}btn-success{% else %}btn-danger{% endif %}">
+                    {% if active_group.wallet.status == 'FROZEN' %}
+                        <i class="bi bi-unlock-fill me-1"></i>Unfreeze Group Transactions
+                    {% else %}
+                        <i class="bi bi-snow2 me-1"></i>Freeze Group Transactions
+                    {% endif %}
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Daily, Weekly, Monthly Limits & Global Toggles -->
+    <div class="col-lg-7">
+        <div class="sv-card p-4 h-100">
+            <h2 class="h5 fw-bold mb-1">Group Spending Limits &amp; Governance Toggles</h2>
+            <small class="text-muted d-block mb-3">Enforced on every outbound payment and contribution</small>
+
+            <form method="post" action="{% url 'core:group-admin-controls' %}?group={{ active_group.id }}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_group_limits">
+                <input type="hidden" name="required_admin_approvals" value="{{ limit.required_admin_approvals }}">
+
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label small fw-medium">Daily Limit ({{ active_group.currency }})</label>
+                        <input type="number" step="0.01" min="1" name="daily_payout_cap" class="form-control tabular-nums" value="{{ limit.daily_payout_cap|floatformat:2 }}" required>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-medium">Weekly Limit ({{ active_group.currency }})</label>
+                        <input type="number" step="0.01" min="1" name="weekly_payout_cap" class="form-control tabular-nums" value="{{ limit.weekly_payout_cap|floatformat:2 }}" required>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-medium">Monthly Limit ({{ active_group.currency }})</label>
+                        <input type="number" step="0.01" min="1" name="monthly_payout_cap" class="form-control tabular-nums" value="{{ limit.monthly_payout_cap|floatformat:2 }}" required>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-medium">Single Transaction Max</label>
+                        <input type="number" step="0.01" min="1" name="single_transaction_max" class="form-control tabular-nums" value="{{ limit.single_transaction_max|floatformat:2 }}" required>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-medium">Auto-Approve Limit</label>
+                        <input type="number" step="0.01" min="0" name="auto_approve_limit" class="form-control tabular-nums" value="{{ limit.auto_approve_limit|floatformat:2 }}" required>
+                    </div>
+
+                    <div class="col-12">
+                        <div class="p-3 bg-light rounded-3 d-grid gap-2">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="member_payments_enabled" id="ctrlMemberPay" {% if limit.member_payments_enabled %}checked{% endif %}>
+                                <label class="form-check-label fw-medium" for="ctrlMemberPay">Enable Member Payments</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="require_contribution_approval" id="ctrlContribApp" {% if limit.require_contribution_approval %}checked{% endif %}>
+                                <label class="form-check-label fw-medium" for="ctrlContribApp">Require Admin Approval for Contributions</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="allow_self_approval" id="ctrlSelfApp" {% if limit.allow_self_approval %}checked{% endif %}>
+                                <label class="form-check-label small" for="ctrlSelfApp">Allow Admins to self-approve requests</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="text-end mt-3">
+                    <button type="submit" class="btn btn-sv-primary">Save Limits &amp; Policies</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Pending Payment Approvals -->
+    <div class="col-lg-5">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Payment Approval Queue</h2>
+                    <small class="text-muted">Approve or reject pending member payouts</small>
+                </div>
+                <span class="badge badge-soft-warning">{{ pending_payments|length }} Pending</span>
+            </div>
+
+            <div class="d-grid gap-3">
+                {% for req in pending_payments %}
+                <div class="border rounded-3 p-3">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <div>
+                            <div class="fw-semibold">{{ req.recipient_name }}</div>
+                            <small class="text-muted">{{ req.get_payment_reason_display }} &middot; By {{ req.requested_by.email }}</small>
+                        </div>
+                        <span class="fw-bold tabular-nums">{{ req.amount|floatformat:2 }} {{ req.currency }}</span>
+                    </div>
+                    <div class="d-flex gap-2 pt-2 border-top">
+                        <form method="post" action="{% url 'core:group-admin-controls' %}?group={{ active_group.id }}" class="d-inline">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="approve_payment">
+                            <input type="hidden" name="payment_request_id" value="{{ req.id }}">
+                            <button type="submit" class="btn btn-sm btn-success">Approve</button>
+                        </form>
+                        <form method="post" action="{% url 'core:group-admin-controls' %}?group={{ active_group.id }}" class="d-inline">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="reject_payment">
+                            <input type="hidden" name="payment_request_id" value="{{ req.id }}">
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Reject</button>
+                        </form>
+                    </div>
+                </div>
+                {% empty %}
+                <div class="text-center text-muted py-4 border rounded-3 bg-light">
+                    No pending payment requests for this group.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Individual Member Spending & Per-Member Controls -->
+<div class="sv-card p-4">
+    <div class="mb-3">
+        <h2 class="h5 fw-bold mb-0">Member Spending &amp; Individual Member Limits</h2>
+        <small class="text-muted">View daily, weekly, and monthly spending per member and configure individual limits or payment access</small>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table sv-table align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Member</th>
+                    <th>Role</th>
+                    <th class="text-end">Today</th>
+                    <th class="text-end">This Week</th>
+                    <th class="text-end">This Month</th>
+                    <th class="text-end">Total</th>
+                    <th>Individual Limit &amp; Access</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in spending_rows %}
+                <tr>
+                    <td>
+                        <div class="fw-semibold">{{ row.membership.user.profile.full_name|default:row.membership.user.email }}</div>
+                        <small class="text-muted">{{ row.membership.user.email }}</small>
+                    </td>
+                    <td><span class="badge badge-soft-neutral">{{ row.membership.get_role_display }}</span></td>
+                    <td class="text-end tabular-nums">{{ row.daily_spent|floatformat:2 }}</td>
+                    <td class="text-end tabular-nums">{{ row.weekly_spent|floatformat:2 }}</td>
+                    <td class="text-end tabular-nums fw-semibold">{{ row.monthly_spent|floatformat:2 }}</td>
+                    <td class="text-end tabular-nums">{{ row.total_spent|floatformat:2 }}</td>
+                    <td>
+                        <form method="post" action="{% url 'core:group-admin-controls' %}?group={{ active_group.id }}" class="d-flex align-items-center gap-2 flex-wrap">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="update_member_controls">
+                            <input type="hidden" name="membership_id" value="{{ row.membership.id }}">
+                            <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                name="individual_spending_limit"
+                                class="form-control form-control-sm tabular-nums"
+                                style="width: 120px;"
+                                value="{% if row.membership.individual_spending_limit is not None %}{{ row.membership.individual_spending_limit|floatformat:2 }}{% endif %}"
+                                placeholder="No limit"
+                            >
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" name="can_make_payments" id="mpay_{{ row.membership.id }}" {% if row.membership.can_make_payments %}checked{% endif %}>
+                                <label class="form-check-label small" for="mpay_{{ row.membership.id }}">Pay</label>
+                            </div>
+                            <button type="submit" class="btn btn-sm btn-outline-primary">Save</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h4 fw-bold mb-2">No Administered Groups</h2>
+    <p class="text-muted mb-4">Create a shared account group to configure Group Administrator controls.</p>
+    <a href="{% url 'core:user-dashboard' %}" class="btn btn-sv-emerald">Go to User Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}

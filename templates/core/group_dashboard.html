@@ -1,0 +1,313 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Group Dashboard | SharePay{% endblock %}
+{% block page_heading %}Group Dashboard{% endblock %}
+{% block page_subheading %}Manage group invitation codes, 10–20 member capacity, single Group Administrator, and role permissions{% endblock %}
+
+{% block workspace_content %}
+{% if active_group %}
+<!-- Group Switcher & Actions -->
+<div class="sv-card p-4 mb-4">
+    <div class="row align-items-center g-3">
+        <div class="col-lg-6">
+            <form method="get" action="{% url 'core:group-dashboard' %}" class="d-flex align-items-center gap-3 flex-wrap">
+                <select name="group" class="form-select w-auto fw-bold" onchange="this.form.submit()">
+                    {% for m in memberships %}
+                        <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>
+                            {{ m.group.name }} ({{ m.group.currency }})
+                        </option>
+                    {% endfor %}
+                </select>
+                <span class="badge {% if active_group.wallet.status == 'ACTIVE' %}badge-soft-success{% else %}badge-soft-danger{% endif %} px-3 py-2">
+                    {{ active_group.wallet.get_status_display }} Wallet
+                </span>
+            </form>
+            <div class="small text-muted mt-2">
+                {% if active_group.description %}{{ active_group.description }} &middot; {% endif %}
+                Auto-approve &le; {{ active_group.spending_limit.auto_approve_limit|floatformat:2 }} {{ active_group.currency }}
+                &middot; Daily cap {{ active_group.spending_limit.daily_payout_cap|floatformat:2 }}
+            </div>
+        </div>
+        <div class="col-lg-6 d-flex flex-wrap justify-content-lg-end gap-2">
+            {% if can_manage_group %}
+                <a href="{% url 'core:group-admin-controls' %}?group={{ active_group.id }}" class="btn btn-outline-dark btn-sm">
+                    <i class="bi bi-sliders2 me-1"></i>Admin Controls
+                </a>
+                <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#editRulesModal">
+                    <i class="bi bi-sliders me-1"></i>Edit Rules
+                </button>
+                <button type="button" class="btn btn-sv-emerald btn-sm" data-bs-toggle="modal" data-bs-target="#inviteMemberModal">
+                    <i class="bi bi-person-plus-fill me-1"></i>Invite Member
+                </button>
+            {% endif %}
+            <a href="{% url 'core:shared-wallet' %}?group={{ active_group.id }}" class="btn btn-sm btn-sv-primary">Open Shared Wallet</a>
+        </div>
+    </div>
+
+    <!-- Unique Group Invitation Code Bar -->
+    <div class="mt-3 pt-3 border-top d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="small fw-semibold text-muted">Group Invitation Code:</span>
+            <code class="px-2 py-1 bg-light border rounded fw-bold fs-6">{{ active_group.invitation_code }}</code>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-copy-text="{{ active_group.invitation_code }}" data-copy-label="Invitation Code">
+                <i class="bi bi-clipboard me-1"></i>Copy Code
+            </button>
+        </div>
+        {% if can_manage_group %}
+        <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="d-inline">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="regenerate_code">
+            <button type="submit" class="btn btn-sm btn-outline-dark">
+                <i class="bi bi-arrow-repeat me-1"></i>Regenerate Code
+            </button>
+        </form>
+        {% endif %}
+    </div>
+
+    {% if last_invite_url %}
+    <div class="alert alert-info d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3 mb-0">
+        <div class="small text-truncate">
+            <strong>Email Invitation Link Ready:</strong> <code>{{ last_invite_url }}</code>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-dark" data-copy-text="{{ last_invite_url }}" data-copy-label="Invite Link">Copy Link</button>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Group Metrics -->
+<div class="row g-3 mb-4">
+    <div class="col-md-4">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted">Group Available Balance</small>
+            <div class="h3 fw-bold tabular-nums mt-1 mb-0">{{ active_group.wallet.available_balance|floatformat:2 }} {{ active_group.currency }}</div>
+            <small class="text-muted">Reserved: <span class="tabular-nums">{{ active_group.wallet.reserved_balance|floatformat:2 }} {{ active_group.currency }}</span></small>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="sv-card p-3 h-100">
+            <div class="d-flex justify-content-between">
+                <small class="text-muted">Group Capacity (10–20 Members)</small>
+                <small class="fw-bold tabular-nums">{{ member_rows|length }} / {{ active_group.max_members }}</small>
+            </div>
+            <div class="h3 fw-bold tabular-nums mt-1 mb-2">{{ member_rows|length }} Active</div>
+            <small class="text-muted">{{ pending_invites|length }} pending email invite{{ pending_invites|length|pluralize }}</small>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted">Designated Group Administrator (Max 1)</small>
+            {% if designated_admin %}
+                <div class="h5 fw-bold mt-1 mb-0 text-truncate">{{ designated_admin.user.profile.full_name|default:designated_admin.user.email }}</div>
+                <small class="text-success">{{ designated_admin.user.email }}</small>
+            {% else %}
+                <div class="h5 fw-bold mt-1 mb-0 text-truncate">{{ active_group.owner.profile.full_name|default:active_group.owner.email }}</div>
+                <small class="text-muted">Group Owner (no separate Admin assigned)</small>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- Member Roster Table -->
+<div class="sv-card p-4 mb-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-3">
+        <div>
+            <h2 class="h5 fw-bold mb-0">Member Management &amp; Role Permissions</h2>
+            <small class="text-muted">Owner can assign 1 Group Administrator; Admins manage Members &amp; Viewers</small>
+        </div>
+        <select id="memberRoleFilter" class="form-select form-select-sm w-auto">
+            <option value="all">All Roles</option>
+            <option value="OWNER">Owner</option>
+            <option value="ADMIN">Group Admin</option>
+            <option value="MEMBER">Member</option>
+            <option value="VIEWER">Viewer</option>
+        </select>
+    </div>
+
+    <div class="table-responsive">
+        <table class="table sv-table align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Member</th>
+                    <th>Role</th>
+                    <th class="text-end">Contributed</th>
+                    <th class="text-end">Share %</th>
+                    {% if can_manage_group %}<th class="text-end">Role &amp; Access Controls</th>{% endif %}
+                </tr>
+            </thead>
+            <tbody id="memberTableBody">
+                {% for row in member_rows %}
+                <tr data-role="{{ row.membership.role }}">
+                    <td>
+                        <div class="fw-semibold">{{ row.membership.user.profile.full_name|default:row.membership.user.email }}</div>
+                        <small class="text-muted">{{ row.membership.user.email }}</small>
+                    </td>
+                    <td><span class="badge {% if row.membership.role == 'OWNER' %}badge-soft-success{% elif row.membership.role == 'ADMIN' %}badge-soft-info{% elif row.membership.role == 'VIEWER' %}badge-soft-warning{% else %}badge-soft-neutral{% endif %}">{{ row.membership.get_role_display }}</span></td>
+                    <td class="text-end fw-semibold tabular-nums">{{ row.contributed|floatformat:2 }} {{ active_group.currency }}</td>
+                    <td class="text-end tabular-nums">{{ row.share_pct }}%</td>
+                    {% if can_manage_group %}
+                    <td class="text-end">
+                        {% if row.membership.role == 'OWNER' %}
+                            <span class="small text-muted">Primary Owner</span>
+                        {% else %}
+                            <div class="d-inline-flex flex-wrap gap-1 justify-content-end">
+                                {% if is_owner and row.membership.role != 'ADMIN' %}
+                                    <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="d-inline">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="action" value="assign_admin">
+                                        <input type="hidden" name="membership_id" value="{{ row.membership.id }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-primary">Assign Admin</button>
+                                    </form>
+                                {% endif %}
+
+                                {% if is_owner or row.membership.role != 'ADMIN' %}
+                                    <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="d-inline">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="action" value="update_member_role">
+                                        <input type="hidden" name="membership_id" value="{{ row.membership.id }}">
+                                        <input type="hidden" name="role" value="{% if row.membership.role == 'VIEWER' %}MEMBER{% else %}VIEWER{% endif %}">
+                                        <button type="submit" class="btn btn-sm btn-light border">
+                                            {% if row.membership.role == 'VIEWER' %}Make Member{% else %}Make Viewer{% endif %}
+                                        </button>
+                                    </form>
+                                    <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="d-inline">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="action" value="remove_member">
+                                        <input type="hidden" name="membership_id" value="{{ row.membership.id }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger">Remove</button>
+                                    </form>
+                                {% endif %}
+                            </div>
+                        {% endif %}
+                    </td>
+                    {% endif %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% if pending_invites %}
+<div class="sv-card p-4">
+    <h3 class="h6 fw-bold mb-3">Pending Email Invitations</h3>
+    <div class="d-grid gap-2">
+        {% for inv in pending_invites %}
+        <div class="border rounded-3 p-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <div class="fw-semibold small">{{ inv.invited_email }}</div>
+                <small class="text-muted">Role: {{ inv.assigned_role }} &middot; Expires {{ inv.expires_at|date:"M d, Y" }}</small>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-copy-text="{{ request.scheme }}://{{ request.get_host }}{% url 'core:accept-invite' inv.token %}" data-copy-label="Invite URL">
+                Copy Invite Link
+            </button>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+{% if can_manage_group %}
+<!-- Invite Member Modal -->
+<div class="modal fade" id="inviteMemberModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold">Invite Member to {{ active_group.name }}</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="invite_member">
+                <div class="modal-body d-grid gap-3">
+                    <div>
+                        <label for="inviteEmail" class="form-label fw-medium">Member Email</label>
+                        <input type="email" name="invited_email" class="form-control" id="inviteEmail" placeholder="colleague@example.com" required>
+                    </div>
+                    <div>
+                        <label for="inviteRole" class="form-label fw-medium">Assigned Group Role</label>
+                        <select id="inviteRole" name="assigned_role" class="form-select">
+                            <option value="MEMBER" selected>Member (Deposit &amp; Request Payouts)</option>
+                            <option value="VIEWER">Viewer (Read-Only Auditor)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sv-emerald">Send Invitation</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Edit Governance Rules Modal -->
+<div class="modal fade" id="editRulesModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold">Group Spending Limits &amp; Rules</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_rules">
+                <div class="modal-body d-grid gap-3">
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <label class="form-label fw-medium small">Auto-Approve Limit</label>
+                            <input type="number" step="0.01" min="0" name="auto_approve_limit" class="form-control" value="{{ active_group.spending_limit.auto_approve_limit|floatformat:2 }}" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label fw-medium small">Single Tx Max</label>
+                            <input type="number" step="0.01" min="1" name="single_transaction_max" class="form-control" value="{{ active_group.spending_limit.single_transaction_max|floatformat:2 }}" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label fw-medium small">Daily Payout Cap</label>
+                            <input type="number" step="0.01" min="1" name="daily_payout_cap" class="form-control" value="{{ active_group.spending_limit.daily_payout_cap|floatformat:2 }}" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label fw-medium small">Monthly Payout Cap</label>
+                            <input type="number" step="0.01" min="1" name="monthly_payout_cap" class="form-control" value="{{ active_group.spending_limit.monthly_payout_cap|floatformat:2 }}" required>
+                        </div>
+                    </div>
+                    <input type="hidden" name="required_admin_approvals" value="{{ active_group.spending_limit.required_admin_approvals }}">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="allow_self_approval" id="ruleSelfApprove" {% if active_group.spending_limit.allow_self_approval %}checked{% endif %}>
+                        <label class="form-check-label small" for="ruleSelfApprove">Allow Group Admins to approve their own requests</label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sv-primary">Save Policy</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h4 fw-bold mb-2">No Active Groups Yet</h2>
+    <p class="text-muted mb-4">Create a shared account group or join one using an invitation code from your User Dashboard.</p>
+    <a href="{% url 'core:user-dashboard' %}" class="btn btn-sv-emerald">Go to User Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const roleFilter = document.getElementById("memberRoleFilter");
+    const tbody = document.getElementById("memberTableBody");
+    if (roleFilter && tbody) {
+        roleFilter.addEventListener("change", () => {
+            const val = roleFilter.value;
+            tbody.querySelectorAll("tr").forEach((tr) => {
+                tr.style.display = (val === "all" || tr.dataset.role === val) ? "" : "none";
+            });
+        });
+    }
+});
+</script>
+{% endblock %}

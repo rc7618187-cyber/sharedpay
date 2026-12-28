@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "bash scripts/vercel_build.sh",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api/wsgi"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/process-recurring/",
+      "schedule": "0 8 * * *"
+    }
+  ]
+}

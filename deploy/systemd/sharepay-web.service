@@ -1,0 +1,15 @@
+[Unit]
+Description=SharePay Gunicorn Web Service
+After=network.target postgresql.service
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/sharepay
+EnvironmentFile=/var/www/sharepay/.env
+ExecStart=/var/www/sharepay/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 3 --timeout 60 --access-logfile /var/www/sharepay/logs/gunicorn-access.log --error-logfile /var/www/sharepay/logs/gunicorn-error.log
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

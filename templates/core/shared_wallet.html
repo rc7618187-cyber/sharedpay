@@ -1,0 +1,241 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Shared Wallet | SharePay{% endblock %}
+{% block page_heading %}Shared Virtual Wallet{% endblock %}
+{% block page_subheading %}Backend-calculated group wallet balance, contributions, expenses, and demo transactions{% endblock %}
+
+{% block workspace_content %}
+{% if active_group and wallet_summary %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+        <form method="get" action="{% url 'core:shared-wallet' %}" class="d-flex align-items-center gap-2">
+            <label class="small fw-semibold text-muted mb-0">Group Wallet:</label>
+            <select name="group" class="form-select form-select-sm w-auto fw-semibold" onchange="this.form.submit()">
+                {% for m in memberships %}
+                    <option value="{{ m.group_id }}" {% if m.group_id == active_group.id %}selected{% endif %}>{{ m.group.name }}</option>
+                {% endfor %}
+            </select>
+        </form>
+        <span class="badge badge-soft-info px-3 py-2">
+            <i class="bi bi-coin me-1"></i>Demo Money Only (Virtual Ledger)
+        </span>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'core:contributions' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-primary">
+            <i class="bi bi-piggy-bank me-1"></i>Contribution Approvals
+        </a>
+        <a href="{% url 'core:export-wallet-csv' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-secondary">
+            <i class="bi bi-download me-1"></i>Export Group CSV
+        </a>
+    </div>
+</div>
+
+<!-- 4 Core Wallet Balance KPIs (Computed on Backend) -->
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Group Wallet Balance</small>
+            <div class="h4 fw-bold tabular-nums mt-1 mb-0">{{ wallet_summary.wallet_balance|floatformat:2 }} {{ wallet_summary.currency }}</div>
+            <small class="text-muted">Available + Reserved</small>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Total Contributions</small>
+            <div class="h4 fw-bold text-success tabular-nums mt-1 mb-0">+{{ wallet_summary.total_contributions|floatformat:2 }} {{ wallet_summary.currency }}</div>
+            <small class="text-muted">{{ wallet_summary.transaction_summary.settled_deposits_count }} settled deposit{{ wallet_summary.transaction_summary.settled_deposits_count|pluralize }}</small>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Total Expenses</small>
+            <div class="h4 fw-bold text-danger tabular-nums mt-1 mb-0">-{{ wallet_summary.total_expenses|floatformat:2 }} {{ wallet_summary.currency }}</div>
+            <small class="text-muted">{{ wallet_summary.transaction_summary.settled_expenses_count }} settled payout{{ wallet_summary.transaction_summary.settled_expenses_count|pluralize }}</small>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="sv-card p-3 h-100">
+            <small class="text-muted fw-medium">Available Balance</small>
+            <div class="h4 fw-bold text-primary tabular-nums mt-1 mb-0">{{ wallet_summary.available_balance|floatformat:2 }} {{ wallet_summary.currency }}</div>
+            <small class="text-muted">Reserved: {{ wallet_summary.reserved_balance|floatformat:2 }} {{ wallet_summary.currency }}</small>
+        </div>
+    </div>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Virtual Wallet Card + Transaction Summary -->
+    <div class="col-lg-5">
+        <div class="sv-wallet-card p-4 h-100 d-flex flex-column justify-content-between">
+            <div>
+                <div class="d-flex justify-content-between align-items-start mb-3">
+                    <div>
+                        <small class="text-white-50 text-uppercase">SharePay Demo Wallet</small>
+                        <h2 class="h5 fw-bold mb-0 mt-1">{{ active_group.name }}</h2>
+                    </div>
+                    <span class="badge bg-success bg-opacity-25 text-white border border-success border-opacity-50">{{ wallet_summary.currency }} &middot; {{ wallet_summary.wallet.status }}</span>
+                </div>
+                <div class="my-3">
+                    <small class="text-white-50 d-block">Available Demo Balance</small>
+                    <div class="display-6 fw-bold tabular-nums">{{ wallet_summary.available_balance|floatformat:2 }} {{ wallet_summary.currency }}</div>
+                </div>
+            </div>
+
+            <div class="row g-2 pt-3 border-top border-white border-opacity-10 small">
+                <div class="col-6">
+                    <small class="text-white-50 d-block">Pending Inflows</small>
+                    <span class="fw-bold tabular-nums">{{ wallet_summary.pending_balance|floatformat:2 }} {{ wallet_summary.currency }}</span>
+                </div>
+                <div class="col-6">
+                    <small class="text-white-50 d-block">Reserved (Pending Approvals)</small>
+                    <span class="fw-bold tabular-nums">{{ wallet_summary.reserved_balance|floatformat:2 }} {{ wallet_summary.currency }}</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Deposit / Contribution Form (Authorized Contributors Only) -->
+    <div class="col-lg-7">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Add Demo Funds to Shared Wallet</h2>
+                    <small class="text-muted">Simulated demo money only &middot; Backend-verified balance updates</small>
+                </div>
+                <span class="badge badge-soft-neutral">Your Role: {{ my_membership.get_role_display }}</span>
+            </div>
+
+            {% if wallet_summary.can_initiate_transactions %}
+            <form method="post" action="{% url 'core:shared-wallet' %}?group={{ active_group.id }}" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="{{ deposit_form.idempotency_key.value }}">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label for="depositAmount" class="form-label fw-medium">Demo Amount ({{ wallet_summary.currency }})</label>
+                        <input type="number" step="0.01" min="1" name="amount" class="form-control tabular-nums" id="depositAmount" placeholder="250.00" required>
+                    </div>
+                    <div class="col-md-4">
+                        <label for="depositMethod" class="form-label fw-medium">Demo Funding Rail</label>
+                        <select id="depositMethod" name="payment_method" class="form-select">
+                            <option value="CARD" selected>Demo Card (Instant)</option>
+                            <option value="ACH">Demo Bank ACH (Pending)</option>
+                            <option value="WIRE">Demo Wire (Instant)</option>
+                            <option value="UPI">Demo UPI (Instant)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label for="depositNote" class="form-label fw-medium">Contribution Note</label>
+                        <input type="text" name="note" class="form-control" id="depositNote" placeholder="Demo pool top-up">
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-4">
+                    <small class="text-muted"><i class="bi bi-shield-check text-success me-1"></i>Duplicate submissions blocked by idempotency keys</small>
+                    <button type="submit" class="btn btn-sv-emerald px-4">
+                        <i class="bi bi-plus-circle me-1"></i>Deposit Demo Funds
+                    </button>
+                </div>
+            </form>
+            {% else %}
+            <div class="alert alert-warning mb-0">
+                <strong>Read-Only Access ({{ my_membership.get_role_display }}):</strong>
+                You can view group wallet balances, totals, and transaction summaries, but only Group Owners, Admins, or Members can initiate transactions.
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- Wallet Transaction Summary & Member Contributions -->
+<div class="row g-4 mb-4">
+    <div class="col-lg-5">
+        <div class="sv-card p-4 h-100">
+            <h2 class="h5 fw-bold mb-1">Wallet Transaction Summary</h2>
+            <small class="text-muted d-block mb-3">Server-side aggregate summary for {{ active_group.name }}</small>
+
+            <ul class="list-group list-group-flush small mb-4">
+                <li class="list-group-item px-0 d-flex justify-content-between">
+                    <span class="text-muted">Settled Deposits ({{ wallet_summary.transaction_summary.settled_deposits_count }})</span>
+                    <strong class="text-success tabular-nums">+{{ wallet_summary.transaction_summary.settled_deposits_total|floatformat:2 }} {{ wallet_summary.currency }}</strong>
+                </li>
+                <li class="list-group-item px-0 d-flex justify-content-between">
+                    <span class="text-muted">Settled Expenses ({{ wallet_summary.transaction_summary.settled_expenses_count }})</span>
+                    <strong class="text-danger tabular-nums">-{{ wallet_summary.transaction_summary.settled_expenses_total|floatformat:2 }} {{ wallet_summary.currency }}</strong>
+                </li>
+                <li class="list-group-item px-0 d-flex justify-content-between">
+                    <span class="text-muted">Active Reserved Holds ({{ wallet_summary.transaction_summary.active_reserved_count }})</span>
+                    <strong class="text-warning tabular-nums">{{ wallet_summary.transaction_summary.active_reserved_total|floatformat:2 }} {{ wallet_summary.currency }}</strong>
+                </li>
+                <li class="list-group-item px-0 d-flex justify-content-between">
+                    <span class="text-muted">Pending ACH Inflows ({{ wallet_summary.transaction_summary.pending_deposits_count }})</span>
+                    <strong class="tabular-nums">{{ wallet_summary.transaction_summary.pending_deposits_total|floatformat:2 }} {{ wallet_summary.currency }}</strong>
+                </li>
+                <li class="list-group-item px-0 d-flex justify-content-between">
+                    <span class="text-muted">Total Ledger Entries</span>
+                    <strong class="tabular-nums">{{ wallet_summary.transaction_summary.total_transactions_count }}</strong>
+                </li>
+            </ul>
+
+            <h3 class="h6 fw-bold mb-2">Member Pool Progress</h3>
+            <div class="d-grid gap-3">
+                {% for mc in member_contributions %}
+                <div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="fw-medium">{{ mc.name }}</span>
+                        <span class="tabular-nums fw-semibold">{{ mc.amount|floatformat:2 }} / {{ mc.target|floatformat:2 }} {{ wallet_summary.currency }}</span>
+                    </div>
+                    <div class="progress" style="height: 8px;"><div class="progress-bar bg-success" style="width: {{ mc.percent }}%;"></div></div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-7">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Recent Wallet Movements</h2>
+                    <small class="text-muted">Latest ledger transactions for {{ active_group.name }}</small>
+                </div>
+                <a href="{% url 'core:transactions' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-primary">Full Ledger</a>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table sv-table align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Ref</th>
+                            <th>Initiator &amp; Memo</th>
+                            <th>Status</th>
+                            <th class="text-end">Amount</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for tx in wallet_transactions %}
+                        <tr>
+                            <td class="text-primary small fw-semibold">{{ tx.reference_code }}</td>
+                            <td>
+                                <div class="fw-medium">{{ tx.description }}</div>
+                                <small class="text-muted">{{ tx.initiated_by.email }} &middot; {{ tx.created_at|date:"M d, Y H:i" }}</small>
+                            </td>
+                            <td><span class="badge {% if tx.status == 'SETTLED' %}badge-soft-success{% elif tx.status == 'RESERVED' %}badge-soft-warning{% elif tx.status == 'PENDING' %}badge-soft-info{% else %}badge-soft-danger{% endif %}">{{ tx.get_status_display }}</span></td>
+                            <td class="text-end fw-bold tabular-nums {% if tx.direction == 'CREDIT' %}text-success{% endif %}">
+                                {% if tx.direction == 'CREDIT' %}+{% elif tx.direction == 'DEBIT' %}-{% endif %}{{ tx.amount|floatformat:2 }} {{ tx.currency }}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="4" class="text-center text-muted py-4">No transactions recorded in this wallet yet.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h4 fw-bold mb-2">No Shared Wallet Selected</h2>
+    <p class="text-muted mb-4">Create or join a shared account group first to view its shared virtual wallet.</p>
+    <a href="{% url 'core:user-dashboard' %}" class="btn btn-sv-emerald">Go to User Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}
