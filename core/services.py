@@ -7,16 +7,18 @@ from dateutil.relativedelta import relativedelta
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
-from django.db.models.functions import TruncMonth
+from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from django.utils.text import slugify
 
 from .models import (
     AuditLog,
     ContributionRequest,
+    CurrencyChoices,
     Group,
     GroupInvitation,
     GroupMembership,
+    GroupMessage,
     GroupWallet,
     Notification,
     PaymentRequest,
@@ -100,6 +102,12 @@ def deposit_to_group_wallet(
         },
     )
 
+    wallet = GroupWallet.objects.select_for_update().get(group=group)
+    if group.status != Group.Status.ACTIVE:
+        raise ValidationError('Cannot deposit into a non-active group.')
+    if wallet.status != GroupWallet.Status.ACTIVE:
+        raise ValidationError('Cannot deposit into a non-active wallet.')
+
     existing_contrib = (
         ContributionRequest.objects.select_related('transaction')
         .filter(idempotency_key=idempotency_key)
@@ -111,10 +119,6 @@ def deposit_to_group_wallet(
                 'Idempotency key already used for a different deposit.'
             )
         return existing_contrib
-
-    wallet = GroupWallet.objects.select_for_update().get(group=group)
-    if wallet.status != GroupWallet.Status.ACTIVE:
-        raise ValidationError('Cannot deposit into a non-active wallet.')
 
     limit = SpendingLimit.objects.filter(group=group).first()
     if limit and limit.require_contribution_approval:
@@ -463,6 +467,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 group=group,
                 status__in=active_payment_statuses,
                 created_at__gte=today_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -479,6 +484,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 group=group,
                 status__in=active_payment_statuses,
                 created_at__gte=week_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -492,6 +498,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 group=group,
                 status__in=active_payment_statuses,
                 created_at__gte=month_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -507,6 +514,7 @@ def _check_outbound_payment_eligibility(*, group, user, membership, wallet, amou
                 requested_by=user,
                 status__in=active_payment_statuses,
                 created_at__gte=month_start,
+                settlement_transaction__reversal_entry__isnull=True,
             ).aggregate(total=Sum('amount'))['total']
             or Decimal('0.0000')
         )
@@ -643,6 +651,8 @@ def _submit_payment_request_atomic(
         },
     )
 
+    wallet = GroupWallet.objects.select_for_update().get(group=group)
+
     existing_req = PaymentRequest.objects.filter(idempotency_key=idempotency_key).first()
     if existing_req:
         if existing_req.group_id != group.id or existing_req.amount != amount:
@@ -651,7 +661,6 @@ def _submit_payment_request_atomic(
             )
         return existing_req
 
-    wallet = GroupWallet.objects.select_for_update().get(group=group)
     limit, threshold_warnings = _check_outbound_payment_eligibility(
         group=group,
         user=user,
@@ -984,6 +993,19 @@ def create_group_with_wallet(
     max_members = int(max_members)
     if max_members < 10 or max_members > 20:
         raise ValidationError('Group capacity must be between 10 and 20 members.')
+    currency = (currency or 'USD').strip().upper()
+    if currency not in CurrencyChoices.values:
+        raise ValidationError('Unsupported currency code.')
+    target_val = _parse_decimal(target_amount or '0', field_name='Target amount', allow_zero=True)
+    auto_approve_val = _parse_decimal(
+        auto_approve_limit if auto_approve_limit is not None else '50',
+        field_name='Auto-approve limit',
+        allow_zero=True,
+    )
+    daily_cap_val = _parse_decimal(
+        daily_payout_cap if daily_payout_cap is not None else '2500',
+        field_name='Daily payout cap',
+    )
 
     base_slug = slugify(name)[:110] or 'group'
     slug = f'{base_slug}-{uuid.uuid4().hex[:6]}'
@@ -994,7 +1016,7 @@ def create_group_with_wallet(
         slug=slug,
         description=description.strip(),
         currency=currency,
-        target_amount=Decimal(str(target_amount or '0')),
+        target_amount=target_val,
         max_members=max_members,
         invitation_code=invitation_code,
         status=Group.Status.ACTIVE,
@@ -1006,8 +1028,8 @@ def create_group_with_wallet(
     )
     SpendingLimit.objects.create(
         group=group,
-        auto_approve_limit=Decimal(str(auto_approve_limit or '50')),
-        daily_payout_cap=Decimal(str(daily_payout_cap or '2500')),
+        auto_approve_limit=auto_approve_val,
+        daily_payout_cap=daily_cap_val,
         updated_by=owner,
     )
     GroupMembership.objects.create(
@@ -1035,12 +1057,14 @@ def create_group_with_wallet(
 
 @transaction.atomic
 def invite_member_to_group(*, group, invited_by, invited_email, assigned_role=GroupMembership.Role.MEMBER):
-    """Create a token-secured GroupInvitation with role validation."""
+    """Create a token-secured GroupInvitation with role, status, and capacity validation."""
     _assert_active_contributor(
         group,
         invited_by,
         {GroupMembership.Role.OWNER, GroupMembership.Role.ADMIN},
     )
+    if group.status != Group.Status.ACTIVE:
+        raise ValidationError('Cannot send invitations for a non-active group.')
     invited_email = invited_email.strip().lower()
     if assigned_role not in {
         GroupMembership.Role.ADMIN,
@@ -1055,6 +1079,22 @@ def invite_member_to_group(*, group, invited_by, invited_email, assigned_role=Gr
         status=GroupMembership.Status.ACTIVE,
     ).exists():
         raise ValidationError('This user is already an active member of the group.')
+
+    active_count = GroupMembership.objects.filter(
+        group=group,
+        status=GroupMembership.Status.ACTIVE,
+    ).count()
+    if active_count >= group.max_members:
+        raise ValidationError(
+            f'This group has reached its maximum capacity of {group.max_members} members.'
+        )
+
+    if assigned_role == GroupMembership.Role.ADMIN and GroupMembership.objects.filter(
+        group=group,
+        role=GroupMembership.Role.ADMIN,
+        status=GroupMembership.Status.ACTIVE,
+    ).exists():
+        raise ValidationError('This group already has an active Group Administrator.')
 
     # Revoke any stale pending invite for the same email to issue a fresh token
     GroupInvitation.objects.filter(
@@ -1108,8 +1148,11 @@ def join_group_by_code(*, invitation_code, user):
         raise ValidationError('This group is not currently accepting new members.')
 
     existing = GroupMembership.objects.filter(group=group, user=user).first()
-    if existing and existing.status == GroupMembership.Status.ACTIVE:
-        raise ValidationError('You are already an active member of this group.')
+    if existing:
+        if existing.status == GroupMembership.Status.ACTIVE:
+            raise ValidationError('You are already an active member of this group.')
+        if existing.status == GroupMembership.Status.SUSPENDED:
+            raise PermissionDenied('Your membership in this group was suspended by an administrator.')
 
     active_count = GroupMembership.objects.filter(
         group=group,
@@ -1282,6 +1325,13 @@ def remove_group_member(*, group, actor, target_membership):
     target_membership.status = GroupMembership.Status.SUSPENDED
     target_membership.save(update_fields=['status', 'updated_at'])
 
+    # Revoke any pending invitations for the suspended member so stale links cannot re-admit them.
+    GroupInvitation.objects.filter(
+        group=group,
+        invited_email__iexact=target_membership.user.email,
+        status=GroupInvitation.Status.PENDING,
+    ).update(status=GroupInvitation.Status.REVOKED, responded_at=timezone.now())
+
     AuditLog.objects.create(
         actor=actor,
         group=group,
@@ -1314,6 +1364,12 @@ def accept_group_invitation(*, token, user):
         status=GroupMembership.Status.ACTIVE,
     ).count()
     existing = GroupMembership.objects.filter(group=locked_group, user=user).first()
+    if (
+        existing
+        and existing.status == GroupMembership.Status.SUSPENDED
+        and invitation.created_at < existing.updated_at
+    ):
+        raise PermissionDenied('Your membership in this group was suspended by an administrator.')
     if (not existing or existing.status != GroupMembership.Status.ACTIVE) and active_count >= locked_group.max_members:
         raise ValidationError(
             f'This group has reached its maximum capacity of {locked_group.max_members} members.'
@@ -1399,7 +1455,13 @@ def update_group_spending_limit(
             weekly_payout_cap, field_name='Weekly payout cap'
         )
     limit.monthly_payout_cap = _parse_decimal(monthly_payout_cap, field_name='Monthly payout cap')
-    limit.required_admin_approvals = int(required_admin_approvals)
+    try:
+        req_approvals = int(required_admin_approvals)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError('Required admin approvals must be an integer.') from exc
+    if req_approvals < 1:
+        raise ValidationError('Required admin approvals must be at least 1.')
+    limit.required_admin_approvals = req_approvals
     limit.allow_self_approval = bool(allow_self_approval)
     if member_payments_enabled is not None:
         limit.member_payments_enabled = bool(member_payments_enabled)
@@ -1539,31 +1601,47 @@ def get_group_member_spending(*, group, actor):
         PaymentRequest.Status.PROCESSING,
         PaymentRequest.Status.SETTLED,
     ]
-    roster = (
+    roster = list(
         GroupMembership.objects.filter(group=group, status=GroupMembership.Status.ACTIVE)
         .select_related('user', 'user__profile')
         .order_by('joined_at')
     )
 
+    # Single aggregate query across all group members instead of per-member queries.
+    agg_rows = (
+        PaymentRequest.objects.filter(
+            group=group,
+            status__in=active_statuses,
+            settlement_transaction__reversal_entry__isnull=True,
+        )
+        .values('requested_by_id')
+        .annotate(
+            daily_spent=Coalesce(
+                Sum('amount', filter=Q(created_at__gte=today_start)), Decimal('0.0000')
+            ),
+            weekly_spent=Coalesce(
+                Sum('amount', filter=Q(created_at__gte=week_start)), Decimal('0.0000')
+            ),
+            monthly_spent=Coalesce(
+                Sum('amount', filter=Q(created_at__gte=month_start)), Decimal('0.0000')
+            ),
+            total_spent=Coalesce(Sum('amount'), Decimal('0.0000')),
+            request_count=Count('id'),
+        )
+    )
+    by_user = {r['requested_by_id']: r for r in agg_rows}
+
     rows = []
     for m in roster:
-        base_qs = PaymentRequest.objects.filter(
-            group=group,
-            requested_by=m.user,
-            status__in=active_statuses,
-        )
-        daily = base_qs.filter(created_at__gte=today_start).aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
-        weekly = base_qs.filter(created_at__gte=week_start).aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
-        monthly = base_qs.filter(created_at__gte=month_start).aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
-        total = base_qs.aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
+        stats = by_user.get(m.user_id) or {}
         rows.append(
             {
                 'membership': m,
-                'daily_spent': daily,
-                'weekly_spent': weekly,
-                'monthly_spent': monthly,
-                'total_spent': total,
-                'request_count': base_qs.count(),
+                'daily_spent': stats.get('daily_spent', Decimal('0.0000')),
+                'weekly_spent': stats.get('weekly_spent', Decimal('0.0000')),
+                'monthly_spent': stats.get('monthly_spent', Decimal('0.0000')),
+                'total_spent': stats.get('total_spent', Decimal('0.0000')),
+                'request_count': stats.get('request_count', 0),
             }
         )
     return rows
@@ -1708,6 +1786,10 @@ def reverse_settled_transaction(*, original_tx, actor, reversal_reason, idempote
     if not reversal_reason:
         raise ValidationError('A reversal reason is required.')
 
+    idempotency_key = (str(idempotency_key or '')).strip()
+    if not idempotency_key:
+        raise ValidationError('A valid idempotency key is required for transaction reversals.')
+
     tx = Transaction.objects.select_for_update().get(pk=original_tx.pk)
     _assert_active_contributor(
         tx.group,
@@ -1721,12 +1803,15 @@ def reverse_settled_transaction(*, original_tx, actor, reversal_reason, idempote
         raise ValidationError('A reversal entry cannot be reversed again.')
     if tx.direction not in {Transaction.Direction.CREDIT, Transaction.Direction.DEBIT}:
         raise ValidationError('Only credit or debit transactions can be reversed.')
-    if Transaction.objects.filter(reversed_transaction=tx).exists():
-        raise DuplicateTransactionError('This transaction has already been reversed.')
 
     existing_idem = Transaction.objects.filter(idempotency_key=f'rev:{idempotency_key}').first()
     if existing_idem:
+        if existing_idem.reversed_transaction_id != tx.id:
+            raise DuplicateTransactionError('Idempotency key already used for a different reversal.')
         return existing_idem
+
+    if Transaction.objects.filter(reversed_transaction=tx).exists():
+        raise DuplicateTransactionError('This transaction has already been reversed.')
 
     wallet = GroupWallet.objects.select_for_update().get(pk=tx.wallet_id)
     if wallet.status != GroupWallet.Status.ACTIVE:
@@ -1865,9 +1950,7 @@ def create_recurring_payment(
     if not title or not recipient_or_rail:
         raise ValidationError('Payment name and recipient are required.')
 
-    amount = Decimal(str(amount))
-    if amount <= Decimal('0.0000'):
-        raise ValidationError('Recurring payment amount must be positive.')
+    amount = _parse_decimal(amount, field_name='Recurring payment amount')
 
     if payment_reason not in PaymentRequest.PaymentReason.values:
         raise ValidationError('A valid payment reason is required.')
@@ -2391,6 +2474,47 @@ def create_group_announcement(*, group, actor, title, message):
         after_state={'title': title, 'recipients': len(created)},
     )
     return created
+
+
+@transaction.atomic
+def post_group_message(*, group, sender, body):
+    """Post a validated chat message from an active group contributor (excludes VIEWER)."""
+    _assert_active_contributor(
+        group,
+        sender,
+        {
+            GroupMembership.Role.OWNER,
+            GroupMembership.Role.ADMIN,
+            GroupMembership.Role.MEMBER,
+        },
+    )
+    cleaned = (body or '').strip()
+    if not cleaned:
+        raise ValidationError('Message cannot be empty.')
+    if len(cleaned) > 1000:
+        raise ValidationError('Message cannot exceed 1000 characters.')
+    return GroupMessage.objects.create(group=group, sender=sender, body=cleaned)
+
+
+def list_group_messages(*, group, viewer, limit=60):
+    """List recent chat messages for an active group member (including VIEWER)."""
+    _assert_active_contributor(
+        group,
+        viewer,
+        {
+            GroupMembership.Role.OWNER,
+            GroupMembership.Role.ADMIN,
+            GroupMembership.Role.MEMBER,
+            GroupMembership.Role.VIEWER,
+        },
+    )
+    recent = list(
+        GroupMessage.objects.filter(group=group)
+        .select_related('sender', 'sender__profile')
+        .order_by('-created_at')[:limit]
+    )
+    recent.reverse()
+    return recent
 
 
 def mark_notifications_read_for_user(*, user, notification_ids=None):

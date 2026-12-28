@@ -30,7 +30,7 @@
         </div>
         <div class="col-md-3 text-md-end">
             {% if analytics.is_group_admin %}
-                <div class="btn-group w-100 w-md-auto" role="group" aria-label="Monthly report exports">
+                <div class="btn-group w-100" role="group" aria-label="Monthly report exports">
                     <a
                         href="{% url 'core:export-monthly-report-pdf' %}?group={{ active_group.id }}&month={{ analytics.report_month }}"
                         class="btn btn-outline-danger fw-semibold"

@@ -17,7 +17,7 @@ from django.core.paginator import Paginator
 from django.db import connections
 from django.db.models import Q, Sum
 from django.db.utils import OperationalError
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -28,7 +28,7 @@ from rest_framework import permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from .security import rate_limit_post
+from .security import get_client_ip, rate_limit_post
 
 from .forms import (
     AccountSettingsForm,
@@ -55,6 +55,7 @@ from .models import (
     Group,
     GroupInvitation,
     GroupMembership,
+    GroupMessage,
     GroupWallet,
     Notification,
     PaymentRequest,
@@ -81,7 +82,9 @@ from .services import (
     get_group_wallet_summary,
     invite_member_to_group,
     join_group_by_code,
+    list_group_messages,
     mark_notifications_read_for_user,
+    post_group_message,
     process_due_recurring_payments,
     regenerate_invitation_code,
     reject_contribution_request,
@@ -102,10 +105,33 @@ from .tokens import email_verification_token
 
 
 def _get_client_ip(request):
-    forwarded = request.META.get('HTTP_X_FORWARDED_FOR')
-    if forwarded:
-        return forwarded.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR')
+    return get_client_ip(request)
+
+
+def _parse_uuid(value):
+    if not value:
+        return None
+    try:
+        return uuid.UUID(str(value).strip())
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _get_object_or_404_uuid(model, raw_pk, **filters):
+    parsed = _parse_uuid(raw_pk)
+    if parsed is None:
+        raise Http404('Resource not found.')
+    return get_object_or_404(model, pk=parsed, **filters)
+
+
+def _csv_safe_cell(value):
+    """Prevent spreadsheet formula injection in CSV exports."""
+    if value is None:
+        return ''
+    text = str(value)
+    if text and text[0] in ('=', '+', '-', '@', '\t', '\r'):
+        return f"'{text}"
+    return text
 
 
 def _send_verification_email(request, user):
@@ -314,6 +340,7 @@ def verify_email_view(request, uidb64, token):
     )
 
 
+@rate_limit_post('auth_resend', limit=10, window_seconds=60)
 def resend_verification_view(request):
     """Allow an unverified user to request a fresh email verification link."""
     form = ResendVerificationForm(data=request.POST or None)
@@ -356,6 +383,7 @@ def forgot_password_view(request):
     return render(request, 'core/forgot_password.html', {'form': form})
 
 
+@rate_limit_post('auth_reset', limit=10, window_seconds=60)
 def reset_password_view(request, uidb64, token):
     """Validate password reset token and allow setting a new password."""
     user = None
@@ -407,7 +435,10 @@ def _get_user_memberships(user):
 def _resolve_active_group(request, memberships):
     group_id = request.GET.get('group') or request.POST.get('group_id')
     if group_id:
-        match = memberships.filter(group_id=group_id).first()
+        parsed_gid = _parse_uuid(group_id)
+        if not parsed_gid:
+            raise PermissionDenied('Invalid group identifier.')
+        match = memberships.filter(group_id=parsed_gid).first()
         if not match:
             raise PermissionDenied('You do not have access to the requested group.')
         return match.group, match
@@ -468,10 +499,12 @@ def user_dashboard(request):
                     )
                     messages.success(request, f'You have joined "{joined.group.name}"!')
                     return redirect(f"{reverse('core:group-dashboard')}?group={joined.group_id}")
-                except ValidationError as exc:
+                except (ValidationError, PermissionDenied) as exc:
                     messages.error(request, '; '.join(exc.messages) if hasattr(exc, 'messages') else str(exc))
+            else:
+                messages.error(request, 'Please enter a valid group invitation code.')
         elif action in ('approve_payment', 'reject_payment'):
-            pay_req = get_object_or_404(PaymentRequest, pk=request.POST.get('payment_request_id'))
+            pay_req = _get_object_or_404_uuid(PaymentRequest, request.POST.get('payment_request_id'))
             try:
                 if action == 'approve_payment':
                     approve_payment_request(payment_request=pay_req, reviewer=request.user)
@@ -578,6 +611,8 @@ def group_dashboard(request):
                     invite_form = InviteMemberForm()
                 except (PermissionDenied, ValidationError) as exc:
                     messages.error(request, str(exc))
+            else:
+                messages.error(request, 'Please provide a valid email address and role for the invitation.')
         elif action == 'regenerate_code':
             try:
                 new_code = regenerate_invitation_code(group=active_group, actor=request.user)
@@ -817,6 +852,7 @@ def group_admin_controls_view(request):
                 except (PermissionDenied, ValidationError) as exc:
                     messages.error(request, str(exc))
                 return redirect(redirect_url)
+            messages.error(request, 'Please check member payment control inputs.')
 
         elif action == 'toggle_group_freeze':
             try:
@@ -925,6 +961,8 @@ def shared_wallet(request):
                 return redirect(f"{reverse('core:shared-wallet')}?group={active_group.id}")
             except (DuplicateTransactionError, ValidationError) as exc:
                 messages.error(request, str(exc))
+        else:
+            messages.error(request, 'Please enter a valid positive deposit amount and payment method.')
 
     wallet_summary = None
     wallet_transactions = []
@@ -1026,6 +1064,8 @@ def contributions_view(request):
                     return redirect(f"{reverse('core:contributions')}?group={active_group.id}")
                 except (DuplicateTransactionError, ValidationError) as exc:
                     messages.error(request, str(exc))
+            else:
+                messages.error(request, 'Please enter a valid positive contribution amount and payment method.')
 
         elif action in ('approve_contribution', 'reject_contribution'):
             contrib = get_object_or_404(
@@ -1186,7 +1226,7 @@ def payment_view(request):
             else:
                 messages.error(request, 'Please complete all required payment fields including payment reason and date.')
         elif action in ('approve_payment', 'reject_payment'):
-            pay_req = get_object_or_404(PaymentRequest, pk=request.POST.get('payment_request_id'))
+            pay_req = _get_object_or_404_uuid(PaymentRequest, request.POST.get('payment_request_id'))
             try:
                 if action == 'approve_payment':
                     approve_payment_request(payment_request=pay_req, reviewer=request.user)
@@ -1289,7 +1329,7 @@ def recurring_payments_view(request):
             else:
                 messages.error(request, 'Please correct the recurring payment schedule fields below.')
         elif action in ('pause_recurring', 'resume_recurring', 'cancel_recurring'):
-            rp = get_object_or_404(RecurringPayment, pk=request.POST.get('recurring_id'))
+            rp = _get_object_or_404_uuid(RecurringPayment, request.POST.get('recurring_id'))
             status_action = action.replace('_recurring', '')
             try:
                 updated = update_recurring_payment_status(
@@ -1314,8 +1354,10 @@ def recurring_payments_view(request):
                 GroupMembership.Role.ADMIN,
             }:
                 raise PermissionDenied('Only Group Owners or Admins can manually run due schedules.')
-            # Run via Celery task (eager by default or queued to worker when broker is external)
-            async_res = process_due_recurring_payments_task.delay()
+            # Scope manual run strictly to the authorized target group.
+            async_res = process_due_recurring_payments_task.delay(
+                group_id=str(target_membership.group_id),
+            )
             summary = async_res.result if hasattr(async_res, 'result') and async_res.result else None
             if summary:
                 messages.info(
@@ -1498,11 +1540,16 @@ def _filtered_user_transactions(request):
     date_to = (request.GET.get('date_to') or '').strip()
 
     if group_filter:
-        if not memberships.filter(group_id=group_filter).exists():
+        parsed_gf = _parse_uuid(group_filter)
+        if not parsed_gf or not memberships.filter(group_id=parsed_gf).exists():
             raise PermissionDenied('You do not have access to this group ledger.')
-        qs = qs.filter(group_id=group_filter)
+        qs = qs.filter(group_id=parsed_gf)
     if member_filter:
-        qs = qs.filter(initiated_by_id=member_filter)
+        parsed_mf = _parse_uuid(member_filter)
+        if parsed_mf:
+            qs = qs.filter(initiated_by_id=parsed_mf)
+        else:
+            qs = qs.none()
     if tx_type and tx_type != 'all':
         qs = qs.filter(transaction_type=tx_type)
     if tx_status and tx_status != 'all':
@@ -1530,12 +1577,13 @@ def _filtered_user_transactions(request):
 
 
 @verified_login_required
+@rate_limit_post('ledger_reverse', limit=20, window_seconds=60)
 def transaction_history(request):
     """Display paginated, group-isolated immutable ledger Transaction history and handle reversals."""
     memberships, qs = _filtered_user_transactions(request)
 
     if request.method == 'POST' and request.POST.get('action') == 'reverse_transaction':
-        orig_tx = get_object_or_404(Transaction, pk=request.POST.get('transaction_id'))
+        orig_tx = _get_object_or_404_uuid(Transaction, request.POST.get('transaction_id'))
         reversal_reason = (request.POST.get('reversal_reason') or '').strip()
         idem_key = request.POST.get('idempotency_key') or str(uuid.uuid4())
         try:
@@ -1576,7 +1624,7 @@ def transaction_history(request):
     )
 
     tx_rows = []
-    for tx in page_obj.object_list:
+    for tx in page_obj.object_list.select_related('reversal_entry'):
         paid_by = (
             tx.initiated_by.profile.full_name
             if hasattr(tx.initiated_by, 'profile') and tx.initiated_by.profile.full_name
@@ -1584,7 +1632,7 @@ def transaction_history(request):
         )
         paid_to = tx.counterparty_name or f'{tx.group.name} (Shared Wallet)'
         reason_text = tx.reason_label or tx.get_transaction_type_display()
-        has_reversal = Transaction.objects.filter(reversed_transaction=tx).exists()
+        has_reversal = getattr(tx, 'reversal_entry', None) is not None
         can_reverse = (
             tx.group_id in admin_group_ids
             and tx.status == Transaction.Status.SETTLED
@@ -1673,18 +1721,18 @@ def export_transactions_csv(request):
         reason_text = tx.reason_label or tx.get_transaction_type_display()
         writer.writerow(
             [
-                tx.reference_code,
-                tx.group.name,
-                tx.initiated_by.email,
-                paid_to,
+                _csv_safe_cell(tx.reference_code),
+                _csv_safe_cell(tx.group.name),
+                _csv_safe_cell(tx.initiated_by.email),
+                _csv_safe_cell(paid_to),
                 f'{tx.amount:.4f}',
                 tx.currency,
-                reason_text,
-                tx.description,
+                _csv_safe_cell(reason_text),
+                _csv_safe_cell(tx.description),
                 tx.transaction_type,
                 tx.direction,
                 tx.created_at.strftime('%Y-%m-%d %H:%M:%S'),
-                tx.get_status_display(),
+                _csv_safe_cell(tx.get_status_display()),
                 f'{tx.balance_before:.4f}',
                 f'{tx.balance_after:.4f}',
             ]
@@ -1846,8 +1894,8 @@ def export_monthly_report_csv(request):
     writer = csv.writer(response)
 
     writer.writerow(['SharePay Monthly Financial Report (Demo Funds)'])
-    writer.writerow(['Group', active_group.name])
-    writer.writerow(['Report Month', report['report_month_label']])
+    writer.writerow(['Group', _csv_safe_cell(active_group.name)])
+    writer.writerow(['Report Month', _csv_safe_cell(report['report_month_label'])])
     writer.writerow(['Currency', report['currency']])
     writer.writerow(['Total Group Contributions (All-Time)', f"{report['total_contributions']:.2f}"])
     writer.writerow(['Total Group Expenses (All-Time)', f"{report['total_expenses']:.2f}"])
@@ -1861,8 +1909,8 @@ def export_monthly_report_csv(request):
     for row in report['member_breakdown']:
         writer.writerow(
             [
-                row['email'],
-                row['role'],
+                _csv_safe_cell(row['email']),
+                _csv_safe_cell(row['role']),
                 f"{row['contributions']:.2f}",
                 f"{row['expenses']:.2f}",
                 f"{row['month_contributions']:.2f}",
@@ -1874,22 +1922,22 @@ def export_monthly_report_csv(request):
     writer.writerow(['Expense Categories'])
     writer.writerow(['Category', 'Total Amount', 'Transactions', 'Share (%)'])
     for cat in report['expense_categories']:
-        writer.writerow([cat['category'], f"{cat['total']:.2f}", cat['count'], f"{cat['percentage']:.1f}%"])
+        writer.writerow([_csv_safe_cell(cat['category']), f"{cat['total']:.2f}", cat['count'], f"{cat['percentage']:.1f}%"])
     writer.writerow([])
 
-    writer.writerow([f"Transactions for {report['report_month_label']}"])
+    writer.writerow([_csv_safe_cell(f"Transactions for {report['report_month_label']}")])
     writer.writerow(['Reference ID', 'Initiated By', 'Paid To / Counterparty', 'Type', 'Reason', 'Amount', 'Date (UTC)', 'Status'])
     for tx in report['selected_month_transactions']:
         writer.writerow(
             [
-                tx.reference_code,
-                tx.initiated_by.email,
-                tx.counterparty_name or active_group.name,
+                _csv_safe_cell(tx.reference_code),
+                _csv_safe_cell(tx.initiated_by.email),
+                _csv_safe_cell(tx.counterparty_name or active_group.name),
                 tx.transaction_type,
-                tx.reason_label or tx.get_transaction_type_display(),
+                _csv_safe_cell(tx.reason_label or tx.get_transaction_type_display()),
                 f"{tx.amount:.2f}",
                 tx.created_at.strftime('%Y-%m-%d %H:%M:%S'),
-                tx.get_status_display(),
+                _csv_safe_cell(tx.get_status_display()),
             ]
         )
 
@@ -2143,9 +2191,15 @@ def _render_profile_management(request, target_user, redirect_url):
 
                 profile.save()
 
-                if new_email != old_email:
+                email_changed = new_email != old_email
+                if email_changed:
                     target_user.email = new_email
-                    target_user.save(update_fields=['email', 'updated_at'])
+                    if request.user == target_user:
+                        target_user.is_email_verified = False
+                        target_user.save(update_fields=['email', 'is_email_verified', 'updated_at'])
+                        _send_verification_email(request, target_user)
+                    else:
+                        target_user.save(update_fields=['email', 'updated_at'])
                     send_mail(
                         'SharePay Email Address Updated',
                         f'Your SharePay account email was changed from {old_email} to {new_email}.',
@@ -2167,6 +2221,12 @@ def _render_profile_management(request, target_user, redirect_url):
                     },
                     ip_address=_get_client_ip(request),
                 )
+                if email_changed and request.user == target_user:
+                    messages.warning(
+                        request,
+                        'Profile updated. Please verify your new email address using the link sent to your inbox.',
+                    )
+                    return redirect('core:resend-verification')
                 messages.success(request, 'Profile details updated successfully.')
                 return redirect(redirect_url)
 
@@ -2275,29 +2335,61 @@ def manage_user_profile(request, user_id):
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def health_check(request):
-    """Verify Django REST Framework and PostgreSQL database connectivity."""
+    """Verify Django REST Framework and database connectivity without leaking internals."""
     db_status = 'connected'
-    db_error = None
     http_status = status.HTTP_200_OK
 
     try:
         with connections['default'].cursor() as cursor:
             cursor.execute('SELECT 1;')
-    except OperationalError as exc:
+    except OperationalError:
         db_status = 'unavailable'
-        db_error = str(exc).strip()
         http_status = status.HTTP_503_SERVICE_UNAVAILABLE
 
-    payload = {
-        'service': 'sharepay-platform',
-        'framework': 'django-rest-framework',
-        'database_engine': connections['default'].settings_dict.get('ENGINE'),
-        'database_name': connections['default'].settings_dict.get('NAME'),
-        'database_status': db_status,
-        'demo_money_only': getattr(settings, 'DEMO_MONEY_ONLY', True),
-        'real_money_payments_enabled': getattr(settings, 'REAL_MONEY_PAYMENTS_ENABLED', False),
-    }
-    if db_error:
-        payload['database_error'] = db_error
+    return Response(
+        {
+            'service': 'sharepay-platform',
+            'framework': 'django-rest-framework',
+            'database_status': db_status,
+            'demo_money_only': getattr(settings, 'DEMO_MONEY_ONLY', True),
+            'real_money_payments_enabled': getattr(settings, 'REAL_MONEY_PAYMENTS_ENABLED', False),
+        },
+        status=http_status,
+    )
 
-    return Response(payload, status=http_status)
+
+@verified_login_required
+@rate_limit_post('group_chat', limit=30, window_seconds=60)
+def group_chat_view(request):
+    """Render and handle member communication chat within an authorized shared group."""
+    memberships = _get_user_memberships(request.user)
+    active_group, my_membership = _resolve_active_group(request, memberships)
+
+    if request.method == 'POST' and active_group:
+        try:
+            post_group_message(
+                group=active_group,
+                sender=request.user,
+                body=request.POST.get('body', ''),
+            )
+            messages.success(request, 'Message sent to group chat.')
+        except (PermissionDenied, ValidationError) as exc:
+            messages.error(request, '; '.join(exc.messages) if hasattr(exc, 'messages') else str(exc))
+        return redirect(f"{reverse('core:group-chat')}?group={active_group.id}")
+
+    chat_messages = (
+        list_group_messages(group=active_group, viewer=request.user, limit=60)
+        if active_group
+        else []
+    )
+    return render(
+        request,
+        'core/group_chat.html',
+        {
+            'active_page': 'chat',
+            'memberships': memberships,
+            'active_group': active_group,
+            'my_membership': my_membership,
+            'chat_messages': chat_messages,
+        },
+    )

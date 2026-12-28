@@ -28,6 +28,7 @@
                             {% for m in memberships %}
                                 <option
                                     value="{{ m.group_id }}"
+                                    data-currency="{{ m.group.currency }}"
                                     data-auto="{{ m.group.spending_limit.auto_approve_limit|floatformat:2 }}"
                                     data-max="{{ m.group.spending_limit.single_transaction_max|floatformat:2 }}"
                                     data-daily="{{ m.group.spending_limit.daily_payout_cap|floatformat:2 }}"
@@ -220,6 +221,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function updateBanner() {
         if (!groupSelect || !amountInput || !ruleBanner) return;
         const opt = groupSelect.options[groupSelect.selectedIndex];
+        const cur = opt?.dataset.currency || "USD";
         const autoLimit = parseFloat(opt?.dataset.auto || "50");
         const maxTx = parseFloat(opt?.dataset.max || "5000");
         const dailyCap = parseFloat(opt?.dataset.daily || "2500");
@@ -227,16 +229,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (val <= 0) {
             ruleBanner.className = "alert alert-info d-flex align-items-center gap-2 mt-4 mb-3 small";
-            ruleBanner.innerHTML = `<i class="bi bi-info-circle-fill fs-5"></i><div>Auto-approve &le; $${autoLimit.toFixed(2)} &middot; Max tx $${maxTx.toFixed(2)} &middot; Daily cap $${dailyCap.toFixed(2)}.</div>`;
+            ruleBanner.innerHTML = `<i class="bi bi-info-circle-fill fs-5"></i><div>Auto-approve &le; ${autoLimit.toFixed(2)} ${cur} &middot; Max tx ${maxTx.toFixed(2)} ${cur} &middot; Daily cap ${dailyCap.toFixed(2)} ${cur}.</div>`;
         } else if (val > maxTx) {
             ruleBanner.className = "alert alert-danger d-flex align-items-center gap-2 mt-4 mb-3 small";
-            ruleBanner.innerHTML = `<i class="bi bi-exclamation-octagon-fill fs-5"></i><div><strong>Exceeds Limit:</strong> Amount exceeds single-transaction cap of $${maxTx.toFixed(2)}.</div>`;
+            ruleBanner.innerHTML = `<i class="bi bi-exclamation-octagon-fill fs-5"></i><div><strong>Exceeds Limit:</strong> Amount exceeds single-transaction cap of ${maxTx.toFixed(2)} ${cur}.</div>`;
         } else if (val <= autoLimit) {
             ruleBanner.className = "alert alert-success d-flex align-items-center gap-2 mt-4 mb-3 small";
-            ruleBanner.innerHTML = `<i class="bi bi-lightning-charge-fill fs-5"></i><div><strong>Auto-Approve Eligible:</strong> Within $${autoLimit.toFixed(2)} limit — records demo transaction immediately.</div>`;
+            ruleBanner.innerHTML = `<i class="bi bi-lightning-charge-fill fs-5"></i><div><strong>Auto-Approve Eligible:</strong> Within ${autoLimit.toFixed(2)} ${cur} limit — records demo transaction immediately.</div>`;
         } else {
             ruleBanner.className = "alert alert-warning d-flex align-items-center gap-2 mt-4 mb-3 small";
-            ruleBanner.innerHTML = `<i class="bi bi-shield-check fs-5"></i><div><strong>Group Admin Approval Required:</strong> Above $${autoLimit.toFixed(2)} — reserves funds until approved.</div>`;
+            ruleBanner.innerHTML = `<i class="bi bi-shield-check fs-5"></i><div><strong>Group Admin Approval Required:</strong> Above ${autoLimit.toFixed(2)} ${cur} — reserves funds until approved.</div>`;
         }
     }
 

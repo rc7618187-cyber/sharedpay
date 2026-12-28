@@ -85,7 +85,11 @@
             );
             return cells
                 .map((cell) => {
-                    const clean = cell.innerText.replace(/\s+/g, " ").trim().replace(/"/g, '""');
+                    let clean = cell.innerText.replace(/\s+/g, " ").trim();
+                    if (/^[=+\-@\t\r]/.test(clean)) {
+                        clean = `'${clean}`;
+                    }
+                    clean = clean.replace(/"/g, '""');
                     return `"${clean}"`;
                 })
                 .join(",");
@@ -128,12 +132,18 @@
 
     function showLoading() {
         const overlay = document.getElementById("spLoadingOverlay");
-        if (overlay) overlay.classList.remove("d-none");
+        if (overlay) {
+            overlay.classList.remove("d-none");
+            overlay.setAttribute("aria-hidden", "false");
+        }
     }
 
     function hideLoading() {
         const overlay = document.getElementById("spLoadingOverlay");
-        if (overlay) overlay.classList.add("d-none");
+        if (overlay) {
+            overlay.classList.add("d-none");
+            overlay.setAttribute("aria-hidden", "true");
+        }
     }
 
     window.SharePay = {
@@ -145,16 +155,27 @@
         exportTableToCSV,
     };
 
+    window.addEventListener("pageshow", () => hideLoading());
+
     document.addEventListener("DOMContentLoaded", () => {
         hideLoading();
         initPasswordToggles();
         initCopyButtons();
         document.querySelectorAll("form").forEach((form) => {
-            form.addEventListener("submit", () => {
-                if (!form.checkValidity || form.checkValidity()) {
-                    if ((form.method || "").toLowerCase() === "post") {
-                        showLoading();
-                    }
+            form.addEventListener("submit", (event) => {
+                if (form.classList.contains("needs-validation") && form.checkValidity && !form.checkValidity()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    form.classList.add("was-validated");
+                    return;
+                }
+                // Defer loading overlay check until form-specific custom handlers finish.
+                if ((form.method || "").toLowerCase() === "post") {
+                    setTimeout(() => {
+                        if (!event.defaultPrevented && (!form.checkValidity || form.checkValidity())) {
+                            showLoading();
+                        }
+                    }, 0);
                 }
             });
         });

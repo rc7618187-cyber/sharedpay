@@ -177,8 +177,30 @@ class ProfileUpdateForm(forms.Form):
 
     def clean_profile_picture(self):
         picture = self.cleaned_data.get('profile_picture')
-        if picture and picture.size > 2 * 1024 * 1024:
-            raise ValidationError('Profile picture must be 2 MB or smaller.')
+        if picture:
+            if picture.size > 2 * 1024 * 1024:
+                raise ValidationError('Profile picture must be 2 MB or smaller.')
+            from PIL import Image
+
+            try:
+                picture.seek(0)
+                with Image.open(picture) as img:
+                    img.verify()
+                picture.seek(0)
+                with Image.open(picture) as img:
+                    fmt = (img.format or '').upper()
+                    width, height = img.size
+            except Exception as exc:
+                raise ValidationError('Invalid or corrupted image file.') from exc
+
+            if fmt not in {'PNG', 'JPEG', 'WEBP'}:
+                raise ValidationError('Only PNG, JPEG, and WEBP images are allowed.')
+            if width > 4096 or height > 4096:
+                raise ValidationError('Image dimensions must not exceed 4096x4096 pixels.')
+
+            ext = 'jpg' if fmt == 'JPEG' else fmt.lower()
+            picture.name = f'{uuid.uuid4().hex}.{ext}'
+            picture.seek(0)
         return picture
 
 
