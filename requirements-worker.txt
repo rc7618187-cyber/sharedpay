@@ -1,0 +1,3 @@
+-r requirements.txt
+redis>=6.4.0,<9.0.0
+packaging==26.3

@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import time
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -36,10 +37,12 @@ from .forms import (
     DepositForm,
     ForgotPasswordForm,
     GroupAnnouncementForm,
+    InternalTransferForm,
     InviteMemberForm,
     JoinGroupForm,
     LoginForm,
     MemberPaymentControlForm,
+    MfaCodeForm,
     PasswordUpdateForm,
     PaymentRequestForm,
     ProfileUpdateForm,
@@ -73,10 +76,12 @@ from .services import (
     approve_contribution_request,
     approve_payment_request,
     assign_group_admin,
+    clear_pending_contribution,
     create_group_announcement,
     create_group_with_wallet,
     create_recurring_payment,
     deposit_to_group_wallet,
+    execute_internal_transfer,
     get_group_analytics_report,
     get_group_member_spending,
     get_group_wallet_summary,
@@ -101,6 +106,7 @@ from .services import (
     update_member_role,
     update_recurring_payment_status,
 )
+from .mfa import generate_mfa_secret, get_totp_uri, verify_totp_code
 from .tokens import email_verification_token
 
 
@@ -198,9 +204,44 @@ def home(request):
     return render(request, 'core/home.html', {'active_page': 'home'})
 
 
+def _complete_user_login(request, user, *, remember_me=False, next_url='', mfa_verified=False):
+    login(request, user)
+    if remember_me:
+        request.session.set_expiry(settings.SESSION_COOKIE_AGE)
+    else:
+        request.session.set_expiry(0)
+
+    AuditLog.objects.create(
+        actor=user,
+        action='USER_LOGIN',
+        target_model='User',
+        target_id=str(user.id),
+        after_state={'mfa_verified': bool(mfa_verified)},
+        ip_address=_get_client_ip(request),
+    )
+    messages.success(request, f'Welcome back, {user.first_name or user.email}.')
+
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return redirect(next_url)
+    return redirect('core:user-dashboard')
+
+
+def _clear_pending_mfa_session(session):
+    for key in (
+        'pending_mfa_user_id',
+        'pending_mfa_remember_me',
+        'pending_mfa_next',
+        'pending_mfa_expires_at',
+        'pending_mfa_attempts',
+    ):
+        session.pop(key, None)
+
+
 @rate_limit_post('auth_login', limit=15, window_seconds=60)
 def login_view(request):
-    """Authenticate user with email, password, and session expiry."""
+    """Authenticate user with email, password, session expiry, and optional TOTP MFA challenge."""
     if request.user.is_authenticated:
         return redirect('core:user-dashboard')
 
@@ -210,26 +251,29 @@ def login_view(request):
     if request.method == 'POST':
         if form.is_valid():
             user = form.get_user()
-            login(request, user)
-            if form.cleaned_data.get('remember_me'):
-                request.session.set_expiry(settings.SESSION_COOKIE_AGE)
-            else:
-                request.session.set_expiry(0)
-
-            AuditLog.objects.create(
-                actor=user,
-                action='USER_LOGIN',
-                target_model='User',
-                target_id=str(user.id),
-                ip_address=_get_client_ip(request),
+            remember_me = bool(form.cleaned_data.get('remember_me'))
+            if user.mfa_enabled and user.mfa_secret:
+                request.session.cycle_key()
+                request.session['pending_mfa_user_id'] = str(user.pk)
+                request.session['pending_mfa_remember_me'] = remember_me
+                request.session['pending_mfa_next'] = next_url
+                request.session['pending_mfa_expires_at'] = time.time() + 300
+                request.session['pending_mfa_attempts'] = 0
+                AuditLog.objects.create(
+                    actor=user,
+                    action='USER_LOGIN_MFA_CHALLENGED',
+                    target_model='User',
+                    target_id=str(user.id),
+                    ip_address=_get_client_ip(request),
+                )
+                return redirect('core:login-mfa')
+            return _complete_user_login(
+                request,
+                user,
+                remember_me=remember_me,
+                next_url=next_url,
+                mfa_verified=False,
             )
-            messages.success(request, f'Welcome back, {user.first_name or user.email}.')
-
-            if next_url and url_has_allowed_host_and_scheme(
-                next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
-            ):
-                return redirect(next_url)
-            return redirect('core:user-dashboard')
         else:
             AuditLog.objects.create(
                 action='USER_LOGIN_FAILED',
@@ -246,6 +290,66 @@ def login_view(request):
             'form': form,
             'next': next_url,
         },
+    )
+
+
+@rate_limit_post('auth_mfa', limit=10, window_seconds=60)
+def login_mfa_view(request):
+    """Verify 6-digit TOTP authenticator code to finish signing in MFA-protected accounts."""
+    if request.user.is_authenticated:
+        return redirect('core:user-dashboard')
+
+    if request.GET.get('cancel') == '1' or request.POST.get('action') == 'cancel':
+        _clear_pending_mfa_session(request.session)
+        return redirect('core:login')
+
+    pending_uid = request.session.get('pending_mfa_user_id')
+    expires_at = request.session.get('pending_mfa_expires_at', 0)
+    if not pending_uid or time.time() > float(expires_at or 0):
+        _clear_pending_mfa_session(request.session)
+        messages.warning(request, 'Your two-factor verification session expired. Please sign in again.')
+        return redirect('core:login')
+
+    user = User.objects.filter(pk=pending_uid, is_active=True).first()
+    if not user or not user.mfa_enabled or not user.mfa_secret:
+        _clear_pending_mfa_session(request.session)
+        return redirect('core:login')
+
+    form = MfaCodeForm(data=request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        attempts = int(request.session.get('pending_mfa_attempts', 0))
+        if verify_totp_code(user.mfa_secret, form.cleaned_data['code'], user_id=user.pk):
+            remember_me = bool(request.session.get('pending_mfa_remember_me', False))
+            next_url = request.session.get('pending_mfa_next', '')
+            _clear_pending_mfa_session(request.session)
+            return _complete_user_login(
+                request,
+                user,
+                remember_me=remember_me,
+                next_url=next_url,
+                mfa_verified=True,
+            )
+
+        attempts += 1
+        request.session['pending_mfa_attempts'] = attempts
+        AuditLog.objects.create(
+            actor=user,
+            action='USER_MFA_FAILED',
+            target_model='User',
+            target_id=str(user.id),
+            after_state={'attempts': attempts},
+            ip_address=_get_client_ip(request),
+        )
+        if attempts >= 5:
+            _clear_pending_mfa_session(request.session)
+            messages.error(request, 'Too many invalid authenticator codes. Please sign in again.')
+            return redirect('core:login')
+        form.add_error('code', 'Invalid or already-used authenticator code. Please try the current 6-digit code.')
+
+    return render(
+        request,
+        'core/login_mfa.html',
+        {'active_page': 'login', 'form': form, 'mfa_email': user.email},
     )
 
 
@@ -470,7 +574,7 @@ def user_dashboard(request):
                     currency=cd['currency'],
                     description=cd.get('description', ''),
                     target_amount=cd.get('target_amount') or Decimal('0.0000'),
-                    max_members=cd.get('max_members') or 20,
+                    max_members=cd.get('max_members') or 10,
                     auto_approve_limit=cd['auto_approve_limit'],
                 )
                 messages.success(
@@ -479,7 +583,7 @@ def user_dashboard(request):
                 )
                 return redirect(f"{reverse('core:group-dashboard')}?group={new_group.id}")
             else:
-                messages.error(request, 'Please check group capacity (10-20 members) and form fields.')
+                messages.error(request, 'Please check group capacity (2-10 members) and form fields.')
         elif action == 'join_group':
             join_form = JoinGroupForm(data=request.POST)
             if join_form.is_valid():
@@ -1092,6 +1196,29 @@ def contributions_view(request):
                     raise
                 messages.error(request, str(exc))
 
+        elif action == 'clear_ach_contribution':
+            contrib = _get_object_or_404_uuid(
+                ContributionRequest,
+                request.POST.get('contribution_id'),
+                group=active_group,
+            )
+            decision_note = request.POST.get('decision_note', '').strip()
+            try:
+                clear_pending_contribution(
+                    contribution_request=contrib,
+                    actor=request.user,
+                    decision_note=decision_note,
+                )
+                messages.success(
+                    request,
+                    f'Pending ACH deposit ({contrib.amount:.2f} {contrib.currency}) from {contrib.contributor.email} settled into available balance.',
+                )
+                return redirect(f"{reverse('core:contributions')}?group={active_group.id}")
+            except (PermissionDenied, ValidationError) as exc:
+                if isinstance(exc, PermissionDenied):
+                    raise
+                messages.error(request, str(exc))
+
         elif action == 'toggle_contribution_approval':
             required = request.POST.get('require_contribution_approval') == 'true'
             limit = set_contribution_approval_required(
@@ -1107,6 +1234,7 @@ def contributions_view(request):
             return redirect(f"{reverse('core:contributions')}?group={active_group.id}")
 
     pending_contributions = []
+    pending_ach_contributions = []
     contribution_history = []
     require_approval = False
     wallet_summary = None
@@ -1121,6 +1249,14 @@ def contributions_view(request):
             ContributionRequest.objects.filter(
                 group=active_group,
                 status=ContributionRequest.Status.PENDING_APPROVAL,
+            )
+            .select_related('contributor')
+            .order_by('-created_at')
+        )
+        pending_ach_contributions = (
+            ContributionRequest.objects.filter(
+                group=active_group,
+                status=ContributionRequest.Status.PENDING,
             )
             .select_related('contributor')
             .order_by('-created_at')
@@ -1155,6 +1291,7 @@ def contributions_view(request):
             'deposit_form': deposit_form,
             'require_approval': require_approval,
             'pending_contributions': pending_contributions,
+            'pending_ach_contributions': pending_ach_contributions,
             'contribution_history': contribution_history,
             'status_filter': status_filter,
             'can_manage_group': can_manage_group,
@@ -1627,7 +1764,12 @@ def transaction_history(request):
         can_reverse = (
             tx.group_id in admin_group_ids
             and tx.status == Transaction.Status.SETTLED
-            and tx.transaction_type != Transaction.TransactionType.REVERSAL
+            and tx.transaction_type
+            not in {
+                Transaction.TransactionType.REVERSAL,
+                Transaction.TransactionType.TRANSFER_OUT,
+                Transaction.TransactionType.TRANSFER_IN,
+            }
             and tx.direction in {Transaction.Direction.CREDIT, Transaction.Direction.DEBIT}
             and not has_reversal
         )
@@ -2225,7 +2367,13 @@ def _render_profile_management(request, target_user, redirect_url):
                 profile.save()
 
                 target_user.mfa_enabled = cd['mfa_enabled']
-                target_user.save(update_fields=['mfa_enabled', 'updated_at'])
+                generated_secret = False
+                if target_user.mfa_enabled and not target_user.mfa_secret:
+                    target_user.mfa_secret = generate_mfa_secret()
+                    generated_secret = True
+                elif not target_user.mfa_enabled:
+                    target_user.mfa_secret = ''
+                target_user.save(update_fields=['mfa_enabled', 'mfa_secret', 'updated_at'])
 
                 AuditLog.objects.create(
                     actor=request.user,
@@ -2239,8 +2387,67 @@ def _render_profile_management(request, target_user, redirect_url):
                     },
                     ip_address=_get_client_ip(request),
                 )
-                messages.success(request, 'Account settings saved successfully.')
+                if generated_secret:
+                    messages.info(
+                        request,
+                        'Account settings saved. Add your new 2FA setup key below in an authenticator app to use 6-digit login verification.',
+                    )
+                else:
+                    messages.success(request, 'Account settings saved successfully.')
                 return redirect(redirect_url)
+
+        elif action == 'rotate_mfa_secret':
+            if not is_self:
+                raise PermissionDenied('Only the account owner can manage their authenticator secret.')
+            target_user.mfa_enabled = True
+            target_user.mfa_secret = generate_mfa_secret()
+            target_user.save(update_fields=['mfa_enabled', 'mfa_secret', 'updated_at'])
+            AuditLog.objects.create(
+                actor=request.user,
+                action='MFA_SECRET_ROTATED',
+                target_model='User',
+                target_id=str(target_user.id),
+                ip_address=_get_client_ip(request),
+            )
+            messages.success(request, 'New 2FA authenticator secret generated. Re-enroll in your authenticator app and verify below.')
+            return redirect(redirect_url)
+
+        elif action == 'verify_mfa_setup':
+            if not is_self:
+                raise PermissionDenied('Only the account owner can verify their authenticator setup.')
+            mfa_form = MfaCodeForm(data=request.POST)
+            if mfa_form.is_valid() and target_user.mfa_secret and verify_totp_code(
+                target_user.mfa_secret, mfa_form.cleaned_data['code'], user_id=target_user.pk
+            ):
+                target_user.mfa_enabled = True
+                target_user.save(update_fields=['mfa_enabled', 'updated_at'])
+                AuditLog.objects.create(
+                    actor=request.user,
+                    action='MFA_SETUP_VERIFIED',
+                    target_model='User',
+                    target_id=str(target_user.id),
+                    ip_address=_get_client_ip(request),
+                )
+                messages.success(request, 'Authenticator code verified! 2FA challenge is active for future sign-ins.')
+            else:
+                messages.error(request, 'Invalid or expired 6-digit authenticator code. Please try the current code in your app.')
+            return redirect(redirect_url)
+
+        elif action == 'disable_mfa':
+            if not is_self:
+                raise PermissionDenied('Only the account owner can disable their 2FA.')
+            target_user.mfa_enabled = False
+            target_user.mfa_secret = ''
+            target_user.save(update_fields=['mfa_enabled', 'mfa_secret', 'updated_at'])
+            AuditLog.objects.create(
+                actor=request.user,
+                action='MFA_DISABLED',
+                target_model='User',
+                target_id=str(target_user.id),
+                ip_address=_get_client_ip(request),
+            )
+            messages.warning(request, 'Two-Factor Authentication has been disabled for your account.')
+            return redirect(redirect_url)
 
         elif action == 'update_password':
             if not is_self:
@@ -2260,6 +2467,12 @@ def _render_profile_management(request, target_user, redirect_url):
                 messages.success(request, 'Your password has been updated.')
                 return redirect(redirect_url)
 
+    mfa_uri = (
+        get_totp_uri(target_user, target_user.mfa_secret)
+        if is_self and target_user.mfa_enabled and target_user.mfa_secret
+        else ''
+    )
+
     return render(
         request,
         'core/profile.html',
@@ -2271,6 +2484,8 @@ def _render_profile_management(request, target_user, redirect_url):
             'profile_form': profile_form,
             'settings_form': settings_form,
             'password_form': password_form,
+            'mfa_secret_display': target_user.mfa_secret if (is_self and target_user.mfa_enabled) else '',
+            'mfa_uri': mfa_uri,
         },
     )
 
@@ -2372,5 +2587,104 @@ def group_chat_view(request):
             'active_group': active_group,
             'my_membership': my_membership,
             'chat_messages': chat_messages,
+        },
+    )
+
+
+@verified_login_required
+@rate_limit_post('financial_web', limit=40, window_seconds=60)
+def transfers_view(request):
+    """Execute simulated wallet-to-wallet internal transfers between active shared accounts."""
+    memberships = _get_user_memberships(request.user)
+    active_group, my_membership = _resolve_active_group(request, memberships)
+    transfer_form = InternalTransferForm(
+        initial={
+            'source_group_id': active_group.id if active_group else '',
+            'idempotency_key': str(uuid.uuid4()),
+        }
+    )
+
+    if request.method == 'POST':
+        transfer_form = InternalTransferForm(data=request.POST)
+        if transfer_form.is_valid():
+            cd = transfer_form.cleaned_data
+            src_membership = memberships.filter(group_id=cd['source_group_id']).first()
+            if not src_membership:
+                raise PermissionDenied('You do not belong to the selected source shared account.')
+            if src_membership.role not in {
+                GroupMembership.Role.OWNER,
+                GroupMembership.Role.ADMIN,
+                GroupMembership.Role.MEMBER,
+            }:
+                raise PermissionDenied('Read-only Viewers cannot initiate internal transfers.')
+
+            dest_group = None
+            dest_code = (cd.get('destination_invite_code') or '').strip().upper()
+            if dest_code:
+                dest_group = Group.objects.filter(invitation_code__iexact=dest_code).first()
+                if not dest_group:
+                    messages.error(request, 'No active shared account matches that invitation code.')
+            elif cd.get('destination_group_id'):
+                dest_membership = memberships.filter(group_id=cd['destination_group_id']).first()
+                if not dest_membership:
+                    raise PermissionDenied('Select a valid destination shared account or enter an invitation code.')
+                dest_group = dest_membership.group
+
+            recipient_user = None
+            rec_email = (cd.get('recipient_email') or '').strip().lower()
+            if rec_email:
+                recipient_user = User.objects.filter(email__iexact=rec_email, is_active=True).first()
+                if not recipient_user:
+                    messages.error(request, f'No active SharePay user found for {rec_email}.')
+                    dest_group = None
+
+            if dest_group:
+                try:
+                    out_tx, in_tx = execute_internal_transfer(
+                        source_group=src_membership.group,
+                        destination_group=dest_group,
+                        actor=request.user,
+                        amount=cd['amount'],
+                        payment_reason=cd['payment_reason'],
+                        description=cd['description'],
+                        idempotency_key=cd['idempotency_key'],
+                        recipient_user=recipient_user,
+                    )
+                    messages.success(
+                        request,
+                        f'Simulated internal transfer {out_tx.reference_code} ({out_tx.amount:.2f} {out_tx.currency}) sent from {src_membership.group.name} to {dest_group.name} ({in_tx.reference_code}).',
+                    )
+                    return redirect(f"{reverse('core:transfers')}?group={src_membership.group_id}")
+                except PermissionDenied:
+                    raise
+                except (InsufficientFundsError, DuplicateTransactionError, ValidationError) as exc:
+                    messages.error(request, '; '.join(exc.messages) if hasattr(exc, 'messages') else str(exc))
+        else:
+            first_err = next(iter(transfer_form.errors.values()))[0] if transfer_form.errors else 'Please review the transfer form.'
+            messages.error(request, first_err)
+
+    group_ids = [m.group_id for m in memberships]
+    recent_transfers = (
+        Transaction.objects.filter(
+            group_id__in=group_ids,
+            transaction_type__in=[
+                Transaction.TransactionType.TRANSFER_OUT,
+                Transaction.TransactionType.TRANSFER_IN,
+            ],
+        )
+        .select_related('group', 'initiated_by')
+        .order_by('-created_at')[:25]
+    )
+
+    return render(
+        request,
+        'core/transfers.html',
+        {
+            'active_page': 'transfers',
+            'memberships': memberships,
+            'active_group': active_group,
+            'my_membership': my_membership,
+            'transfer_form': transfer_form,
+            'recent_transfers': recent_transfers,
         },
     )

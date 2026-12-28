@@ -1,0 +1,157 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Internal Transfers | SharePay{% endblock %}
+{% block page_heading %}Simulated Internal Transfers{% endblock %}
+{% block page_subheading %}Move demo funds atomically between active same-currency SharePay shared accounts{% endblock %}
+
+{% block workspace_content %}
+{% if memberships %}
+<div class="row g-4">
+    <!-- Left: Transfer Form -->
+    <div class="col-lg-5">
+        <div class="sv-card p-4">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <h2 class="h5 fw-bold mb-0">New Wallet-to-Wallet Transfer</h2>
+                <span class="badge badge-soft-info">Demo Money Only</span>
+            </div>
+            <small class="text-muted d-block mb-3">
+                Updates both sender and receiver shared wallet balances atomically in the same currency.
+            </small>
+
+            <form method="post" action="{% url 'core:transfers' %}" id="internalTransferForm" class="needs-validation" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="{{ transfer_form.idempotency_key.value }}">
+
+                <div class="d-grid gap-3">
+                    <div>
+                        <label for="xferSourceGroup" class="form-label fw-medium">From Shared Account (Sender) <span class="text-danger">*</span></label>
+                        <select id="xferSourceGroup" name="source_group_id" class="form-select {% if transfer_form.source_group_id.errors %}is-invalid{% endif %}" required>
+                            {% for m in memberships %}
+                                <option value="{{ m.group_id }}" {% if active_group and m.group_id == active_group.id %}selected{% endif %}>
+                                    {{ m.group.name }} ({{ m.group.wallet.available_balance|floatformat:2 }} {{ m.group.currency }})
+                                </option>
+                            {% endfor %}
+                        </select>
+                        {% if transfer_form.source_group_id.errors %}<div class="invalid-feedback d-block">{{ transfer_form.source_group_id.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <div>
+                        <label for="xferDestGroup" class="form-label fw-medium">To My Shared Account (Receiver)</label>
+                        <select id="xferDestGroup" name="destination_group_id" class="form-select {% if transfer_form.destination_group_id.errors %}is-invalid{% endif %}">
+                            <option value="">-- Choose another shared account or enter code below --</option>
+                            {% for m in memberships %}
+                                <option value="{{ m.group_id }}" {% if transfer_form.destination_group_id.value|stringformat:"s" == m.group_id|stringformat:"s" %}selected{% endif %}>
+                                    {{ m.group.name }} ({{ m.group.currency }} &middot; Bal: {{ m.group.wallet.available_balance|floatformat:2 }})
+                                </option>
+                            {% endfor %}
+                        </select>
+                        {% if transfer_form.destination_group_id.errors %}<div class="invalid-feedback d-block">{{ transfer_form.destination_group_id.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label for="xferDestCode" class="form-label fw-medium">Or Receiver Invite Code</label>
+                            <input type="text" name="destination_invite_code" id="xferDestCode" class="form-control text-uppercase" value="{{ transfer_form.destination_invite_code.value|default:'' }}" placeholder="SV-1A2B3C4D">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="xferRecipientEmail" class="form-label fw-medium">Recipient Member Email (Optional)</label>
+                            <input type="email" name="recipient_email" id="xferRecipientEmail" class="form-control" value="{{ transfer_form.recipient_email.value|default:'' }}" placeholder="member@domain.com">
+                        </div>
+                    </div>
+
+                    <div class="row g-2">
+                        <div class="col-md-5">
+                            <label for="xferAmount" class="form-label fw-medium">Amount <span class="text-danger">*</span></label>
+                            <input type="number" step="0.01" min="1" name="amount" id="xferAmount" class="form-control tabular-nums {% if transfer_form.amount.errors %}is-invalid{% endif %}" value="{{ transfer_form.amount.value|default:'' }}" placeholder="100.00" required>
+                            {% if transfer_form.amount.errors %}<div class="invalid-feedback d-block">{{ transfer_form.amount.errors.0 }}</div>{% endif %}
+                        </div>
+                        <div class="col-md-7">
+                            <label for="xferReason" class="form-label fw-medium">Transfer Reason <span class="text-danger">*</span></label>
+                            <select id="xferReason" name="payment_reason" class="form-select {% if transfer_form.payment_reason.errors %}is-invalid{% endif %}" required>
+                                {% for val, label in transfer_form.fields.payment_reason.choices %}
+                                    <option value="{{ val }}" {% if transfer_form.payment_reason.value == val %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                            {% if transfer_form.payment_reason.errors %}<div class="invalid-feedback d-block">{{ transfer_form.payment_reason.errors.0 }}</div>{% endif %}
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="xferDescription" class="form-label fw-medium">Description <span class="text-danger">*</span></label>
+                        <input type="text" name="description" id="xferDescription" class="form-control {% if transfer_form.description.errors %}is-invalid{% endif %}" value="{{ transfer_form.description.value|default:'' }}" placeholder="Shared utilities rebalance between household pools" required>
+                        {% if transfer_form.description.errors %}<div class="invalid-feedback d-block">{{ transfer_form.description.errors.0 }}</div>{% endif %}
+                    </div>
+
+                    <button type="submit" class="btn btn-sv-primary btn-lg">
+                        <i class="bi bi-arrow-left-right me-1"></i>Send Internal Transfer
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Right: Recent Internal Transfers Ledger -->
+    <div class="col-lg-7">
+        <div class="sv-card p-4 h-100">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h2 class="h5 fw-bold mb-0">Recent Internal Transfers</h2>
+                    <small class="text-muted">Paired outgoing debits and incoming credits across your groups</small>
+                </div>
+                <a href="{% url 'core:transactions' %}" class="btn btn-sm btn-outline-primary">Full Ledger</a>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table sv-table align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Reference &amp; Time</th>
+                            <th>Account</th>
+                            <th>Sender / Counterparty</th>
+                            <th>Reason</th>
+                            <th class="text-end">Amount</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for tx in recent_transfers %}
+                        <tr>
+                            <td>
+                                <div class="small fw-semibold text-primary">{{ tx.reference_code }}</div>
+                                <small class="text-muted">{{ tx.created_at|date:"M d, Y H:i" }}</small>
+                            </td>
+                            <td class="small fw-medium">{{ tx.group.name }}</td>
+                            <td>
+                                <div class="small fw-medium">{{ tx.counterparty_name }}</div>
+                                <small class="text-muted">By {{ tx.initiated_by.email }}</small>
+                            </td>
+                            <td>
+                                <span class="badge {% if tx.transaction_type == 'TRANSFER_IN' %}badge-soft-success{% else %}badge-soft-warning{% endif %}">
+                                    {{ tx.get_transaction_type_display }}
+                                </span>
+                                <div class="small text-muted mt-1">{{ tx.reason_label }}</div>
+                            </td>
+                            <td class="text-end fw-bold tabular-nums {% if tx.transaction_type == 'TRANSFER_IN' %}text-success{% else %}text-danger{% endif %}">
+                                {% if tx.transaction_type == 'TRANSFER_IN' %}+{% else %}-{% endif %}{{ tx.amount|floatformat:2 }} {{ tx.currency }}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="5" class="text-center text-muted py-4">
+                                No simulated internal transfers recorded yet.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="sv-card p-5 text-center">
+    <h2 class="h5 fw-bold mb-2">No Shared Account Memberships</h2>
+    <p class="text-muted mb-3">Create or join a shared account before initiating simulated internal transfers.</p>
+    <a href="{% url 'core:user-dashboard' %}" class="btn btn-sv-primary">Go to User Dashboard</a>
+</div>
+{% endif %}
+{% endblock %}

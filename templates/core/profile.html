@@ -163,6 +163,54 @@
             </form>
         </div>
 
+        {% if is_self and target_user.mfa_enabled and mfa_secret_display %}
+        <!-- Two-Factor Authenticator Setup & Verification -->
+        <div class="sv-card p-4 border-primary border-opacity-25">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h3 class="h5 fw-bold mb-0"><i class="bi bi-shield-lock-fill text-primary me-2"></i>Authenticator App Setup (2FA / TOTP)</h3>
+                    <small class="text-muted">Active on next sign-in &middot; Add this setup key to Google Authenticator or Authy</small>
+                </div>
+                <span class="badge badge-soft-success">TOTP Enabled</span>
+            </div>
+
+            <div class="p-3 bg-light rounded-3 mb-3">
+                <div class="small text-muted mb-1">Manual Setup Key (Base32 Secret):</div>
+                <code class="fs-6 fw-bold user-select-all" id="mfaSecretValue">{{ mfa_secret_display }}</code>
+                {% if mfa_uri %}
+                    <div class="small text-muted mt-2 mb-1">Provisioning URI:</div>
+                    <input type="text" class="form-control form-control-sm font-monospace" value="{{ mfa_uri }}" readonly aria-label="TOTP Provisioning URI">
+                {% endif %}
+            </div>
+
+            <div class="row g-3 align-items-end">
+                <div class="col-md-7">
+                    <form method="post" class="d-flex gap-2 align-items-end">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="verify_mfa_setup">
+                        <div class="flex-grow-1">
+                            <label for="verifyMfaSetupCode" class="form-label small fw-medium mb-1">Test 6-Digit Authenticator Code</label>
+                            <input type="text" name="code" id="verifyMfaSetupCode" inputmode="numeric" maxlength="12" class="form-control form-control-sm tabular-nums" placeholder="123456" required>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-sv-primary">Verify Code</button>
+                    </form>
+                </div>
+                <div class="col-md-5 d-flex justify-content-md-end gap-2">
+                    <form method="post" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="rotate_mfa_secret">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">Rotate Secret</button>
+                    </form>
+                    <form method="post" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="disable_mfa">
+                        <button type="submit" class="btn btn-sm btn-outline-danger">Disable 2FA</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
         {% if is_self %}
         <!-- Change Password -->
         <div class="sv-card p-4">

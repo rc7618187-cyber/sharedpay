@@ -247,13 +247,22 @@ STORAGES = {
     },
 }
 
-# Cache (used for rate limiting & throttling)
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'sharepay-security-cache',
+# Cache (used for rate limiting, MFA replay protection & throttling)
+_REDIS_CACHE_URL = _env('REDIS_URL', '')
+if _REDIS_CACHE_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': _REDIS_CACHE_URL,
+        }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'sharepay-security-cache',
+        }
+    }
 
 # Django REST Framework configuration
 REST_FRAMEWORK = {

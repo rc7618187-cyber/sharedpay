@@ -923,27 +923,36 @@ class GroupManagementPhase7Tests(TestCase):
             for i in range(1, 22)
         ]
 
-    def test_group_creation_unique_codes_and_10_to_20_member_capacity(self):
-        # Capacity outside 10-20 is rejected by service and DB constraint
+    def test_group_creation_unique_codes_and_2_to_10_member_capacity(self):
+        # Capacity outside 2-10 is rejected by service and DB constraint
         with self.assertRaises(ValidationError):
-            create_group_with_wallet(owner=self.owner, name='Too Small', max_members=5)
+            create_group_with_wallet(owner=self.owner, name='Too Small', max_members=1)
         with self.assertRaises(ValidationError):
-            create_group_with_wallet(owner=self.owner, name='Too Large', max_members=25)
+            create_group_with_wallet(owner=self.owner, name='Too Large', max_members=11)
 
+        group_2 = create_group_with_wallet(
+            owner=self.owner,
+            name='Two Member Cohort',
+            description='Minimum 2-member shared account',
+            max_members=2,
+        )
         group_10 = create_group_with_wallet(
             owner=self.owner,
             name='Ten Member Cohort',
-            description='Cohort limited to 10 members',
+            description='Full 10-member pool',
             max_members=10,
         )
-        group_20 = create_group_with_wallet(
-            owner=self.owner,
-            name='Twenty Member Cohort',
-            description='Full 20-member pool',
-            max_members=20,
+        self.assertTrue(group_2.invitation_code.startswith('SV-'))
+        self.assertNotEqual(group_2.invitation_code, group_10.invitation_code)
+
+        # Fill group_2 up to 2 active members (owner + 1 joined via code)
+        join_group_by_code(invitation_code=group_2.invitation_code, user=self.users[0])
+        self.assertEqual(
+            GroupMembership.objects.filter(group=group_2, status=GroupMembership.Status.ACTIVE).count(),
+            2,
         )
-        self.assertTrue(group_10.invitation_code.startswith('SV-'))
-        self.assertNotEqual(group_10.invitation_code, group_20.invitation_code)
+        with self.assertRaises(ValidationError):
+            join_group_by_code(invitation_code=group_2.invitation_code, user=self.users[1])
 
         # Fill group_10 up to 10 active members (owner + 9 joined via code)
         for u in self.users[:9]:
@@ -957,23 +966,12 @@ class GroupManagementPhase7Tests(TestCase):
         with self.assertRaises(ValidationError):
             join_group_by_code(invitation_code=group_10.invitation_code, user=self.users[9])
 
-        # Fill group_20 up to 20 active members (owner + 19 joined via code)
-        for u in self.users[:19]:
-            join_group_by_code(invitation_code=group_20.invitation_code, user=u)
-        self.assertEqual(
-            GroupMembership.objects.filter(group=group_20, status=GroupMembership.Status.ACTIVE).count(),
-            20,
-        )
-        # 21st member rejected at 20 cap
-        with self.assertRaises(ValidationError):
-            join_group_by_code(invitation_code=group_20.invitation_code, user=self.users[19])
-
     def test_join_via_web_and_api_and_regenerate_code(self):
         group = create_group_with_wallet(
             owner=self.owner,
             name='Code Join Group',
             description='Test joining by invitation code',
-            max_members=12,
+            max_members=10,
         )
         old_code = group.invitation_code
 
@@ -1012,7 +1010,7 @@ class GroupManagementPhase7Tests(TestCase):
             owner=self.owner,
             name='Governed Treasury',
             description='Single admin & role permissions test',
-            max_members=15,
+            max_members=10,
         )
         m1 = join_group_by_code(invitation_code=group.invitation_code, user=self.users[0])
         m2 = join_group_by_code(invitation_code=group.invitation_code, user=self.users[1])
@@ -1119,7 +1117,7 @@ class SharedWalletPhase8Tests(TestCase):
             owner=self.owner,
             name='Demo Wallet Pool',
             description='Phase 8 virtual wallet',
-            max_members=15,
+            max_members=10,
             auto_approve_limit=Decimal('50.0000'),
         )
         m_member = join_group_by_code(invitation_code=self.group.invitation_code, user=self.member)
@@ -1281,7 +1279,7 @@ class ContributionManagementPhase9Tests(TestCase):
             owner=self.owner,
             name='Phase 9 Contributions Pool',
             description='Contribution approval testing',
-            max_members=15,
+            max_members=10,
         )
         m_admin = join_group_by_code(invitation_code=self.group.invitation_code, user=self.admin)
         assign_group_admin(group=self.group, actor=self.owner, target_membership=m_admin)
@@ -1492,7 +1490,7 @@ class PaymentSystemPhase10Tests(TestCase):
             owner=self.owner,
             name='Oakwood Living Pool',
             description='Shared rent and utilities',
-            max_members=12,
+            max_members=10,
             auto_approve_limit=Decimal('100.0000'),
         )
         join_group_by_code(invitation_code=self.group.invitation_code, user=self.member)
@@ -1763,7 +1761,7 @@ class TransactionHistoryPhase11Tests(TestCase):
             owner=self.owner,
             name='Phase 11 Ledger Group',
             description='Immutable ledger testing',
-            max_members=15,
+            max_members=10,
             auto_approve_limit=Decimal('200.0000'),
         )
         join_group_by_code(invitation_code=self.group.invitation_code, user=self.member)
@@ -1974,7 +1972,7 @@ class GroupAdminControlsPhase12Tests(TestCase):
             owner=self.owner,
             name='Phase 12 Governed Pool',
             description='Full admin controls test',
-            max_members=15,
+            max_members=10,
             auto_approve_limit=Decimal('500.0000'),
         )
         self.m_admin = join_group_by_code(invitation_code=self.group.invitation_code, user=self.admin)
@@ -3413,7 +3411,7 @@ class FullSystemAndConcurrencyPhase17Tests(TransactionTestCase):
                 'name': 'E2E House Shared Vault',
                 'currency': 'USD',
                 'target_amount': '2000.00',
-                'max_members': '12',
+                'max_members': '10',
                 'auto_approve_limit': '50.00',
                 'description': 'Full integration verification group',
             },
@@ -4156,7 +4154,7 @@ class AuditPhase3ChatAndPerformanceTests(TestCase):
     def test_member_spending_aggregation_uses_constant_query_count(self):
         from core.services import deposit_to_group_wallet, get_group_member_spending, submit_payment_request
 
-        group = create_group_with_wallet(owner=self.owner, name='N+1 Perf Group', max_members=15)
+        group = create_group_with_wallet(owner=self.owner, name='N+1 Perf Group', max_members=10)
         deposit_to_group_wallet(
             group=group, user=self.owner, amount='5000.00', idempotency_key='perf-seed'
         )
@@ -4209,3 +4207,286 @@ class AuditPhase3ChatAndPerformanceTests(TestCase):
             {'action': 'toggle_wallet_freeze', 'wallet_id': 'bad-id'},
         )
         self.assertEqual(admin_bad.status_code, 404)
+
+
+class FeatureBacklogVerificationTests(TestCase):
+    """Verify MFA TOTP login flow, ACH pending clearing, strict 10-member cap, and internal transfers."""
+
+    def setUp(self):
+        self.password = 'SecurePass#2026!'
+        self.owner = User.objects.create_user(
+            username='bk_owner',
+            email='bk_owner@sharepay.local',
+            password=self.password,
+            first_name='Owner',
+            last_name='Backlog',
+            is_email_verified=True,
+        )
+        self.member = User.objects.create_user(
+            username='bk_member',
+            email='bk_member@sharepay.local',
+            password=self.password,
+            first_name='Member',
+            last_name='Backlog',
+            is_email_verified=True,
+        )
+        self.viewer = User.objects.create_user(
+            username='bk_viewer',
+            email='bk_viewer@sharepay.local',
+            password=self.password,
+            first_name='Viewer',
+            last_name='Backlog',
+            is_email_verified=True,
+        )
+
+    def test_totp_mfa_enrollment_login_challenge_and_replay_protection(self):
+        from core.mfa import totp_code_for_timestamp
+
+        # Enable 2FA via profile settings -> generates Base32 mfa_secret automatically
+        self.client.force_login(self.owner)
+        res = self.client.post(
+            reverse('core:profile'),
+            {
+                'action': 'update_settings',
+                'default_currency': 'USD',
+                'timezone': 'UTC',
+                'mfa_enabled': 'on',
+            },
+        )
+        self.assertRedirects(res, reverse('core:profile'))
+        self.owner.refresh_from_db()
+        self.assertTrue(self.owner.mfa_enabled)
+        self.assertTrue(len(self.owner.mfa_secret) >= 16)
+
+        # Rotate secret & verify code in profile setup
+        rot = self.client.post(reverse('core:profile'), {'action': 'rotate_mfa_secret'})
+        self.assertRedirects(rot, reverse('core:profile'))
+        old_secret = self.owner.mfa_secret
+        self.owner.refresh_from_db()
+        self.assertNotEqual(self.owner.mfa_secret, old_secret)
+
+        # Logout and test password -> /login/2fa/ challenge
+        self.client.post(reverse('core:logout'))
+        step1 = self.client.post(
+            reverse('core:login'),
+            {'email': self.owner.email, 'password': self.password},
+        )
+        self.assertRedirects(step1, reverse('core:login-mfa'))
+        # Still NOT authenticated before TOTP is verified
+        self.assertEqual(self.client.get(reverse('core:user-dashboard')).status_code, 302)
+
+        # Invalid TOTP code stays on challenge page
+        bad_mfa = self.client.post(reverse('core:login-mfa'), {'code': '000000'})
+        self.assertEqual(bad_mfa.status_code, 200)
+        self.assertContains(bad_mfa, 'Invalid or already-used authenticator code')
+
+        # Valid TOTP completes sign-in
+        valid_code = totp_code_for_timestamp(self.owner.mfa_secret)
+        ok_mfa = self.client.post(reverse('core:login-mfa'), {'code': valid_code})
+        self.assertRedirects(ok_mfa, reverse('core:user-dashboard'))
+
+        # Reusing the exact same code within the same window is rejected (anti-replay)
+        self.client.post(reverse('core:logout'))
+        self.client.post(
+            reverse('core:login'),
+            {'email': self.owner.email, 'password': self.password},
+        )
+        replay = self.client.post(reverse('core:login-mfa'), {'code': valid_code})
+        self.assertEqual(replay.status_code, 200)
+        self.assertContains(replay, 'Invalid or already-used authenticator code')
+
+    def test_ach_pending_clearing_via_web_and_api_with_rbac(self):
+        from core.services import deposit_to_group_wallet
+
+        group = create_group_with_wallet(owner=self.owner, name='ACH Clear Pool')
+        join_group_by_code(invitation_code=group.invitation_code, user=self.member)
+        m_viewer = join_group_by_code(invitation_code=group.invitation_code, user=self.viewer)
+        m_viewer.role = GroupMembership.Role.VIEWER
+        m_viewer.save(update_fields=['role'])
+
+        ach1 = deposit_to_group_wallet(
+            group=group,
+            user=self.member,
+            amount='250.00',
+            payment_method='ACH',
+            idempotency_key='ach-clear-1',
+            settle_immediately=False,
+        )
+        ach2 = deposit_to_group_wallet(
+            group=group,
+            user=self.member,
+            amount='150.00',
+            payment_method='ACH',
+            idempotency_key='ach-clear-2',
+            settle_immediately=False,
+        )
+        group.wallet.refresh_from_db()
+        self.assertEqual(group.wallet.pending_balance, Decimal('400.0000'))
+        self.assertEqual(group.wallet.available_balance, Decimal('0.0000'))
+
+        # Regular member cannot clear pending ACH
+        self.client.force_login(self.member)
+        forbidden = self.client.post(
+            f"{reverse('core:contributions')}?group={group.id}",
+            {'action': 'clear_ach_contribution', 'contribution_id': str(ach1.id)},
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+        # Owner settles ach1 via Web UI
+        self.client.force_login(self.owner)
+        ok_web = self.client.post(
+            f"{reverse('core:contributions')}?group={group.id}",
+            {'action': 'clear_ach_contribution', 'contribution_id': str(ach1.id)},
+        )
+        self.assertRedirects(ok_web, f"{reverse('core:contributions')}?group={group.id}")
+        group.wallet.refresh_from_db()
+        ach1.refresh_from_db()
+        self.assertEqual(ach1.status, ContributionRequest.Status.SETTLED)
+        self.assertEqual(ach1.transaction.status, Transaction.Status.SETTLED)
+        self.assertEqual(group.wallet.pending_balance, Decimal('150.0000'))
+        self.assertEqual(group.wallet.available_balance, Decimal('250.0000'))
+
+        # Owner settles ach2 via DRF API CLEAR_ACH
+        ok_api = self.client.post(
+            reverse('core:api-contribution-decision', kwargs={'contribution_id': ach2.id}),
+            data=json.dumps({'decision': 'CLEAR_ACH', 'decision_note': 'Settled in bank batch'}),
+            content_type='application/json',
+        )
+        self.assertEqual(ok_api.status_code, 200)
+        group.wallet.refresh_from_db()
+        self.assertEqual(group.wallet.pending_balance, Decimal('0.0000'))
+        self.assertEqual(group.wallet.available_balance, Decimal('400.0000'))
+
+    def test_internal_wallet_transfers_validation_api_web_and_strict_cap(self):
+        from core.services import (
+            DuplicateTransactionError,
+            InsufficientFundsError,
+            deposit_to_group_wallet,
+            execute_internal_transfer,
+            reverse_settled_transaction,
+        )
+
+        # API enforces strict max_members <= 10
+        self.client.force_login(self.owner)
+        bad_api_cap = self.client.post(
+            reverse('core:api-groups'),
+            data=json.dumps({'name': 'Too Big', 'max_members': 11}),
+            content_type='application/json',
+        )
+        self.assertEqual(bad_api_cap.status_code, 400)
+
+        src = create_group_with_wallet(owner=self.owner, name='Source Pool', currency='USD')
+        dst = create_group_with_wallet(owner=self.member, name='Dest Pool', currency='USD')
+        eur = create_group_with_wallet(owner=self.owner, name='Euro Pool', currency='EUR')
+
+        deposit_to_group_wallet(
+            group=src, user=self.owner, amount='500.00', idempotency_key='xfer-seed'
+        )
+        m_viewer = join_group_by_code(invitation_code=src.invitation_code, user=self.viewer)
+        m_viewer.role = GroupMembership.Role.VIEWER
+        m_viewer.save(update_fields=['role'])
+
+        # Viewer blocked on /transfers/
+        self.client.force_login(self.viewer)
+        vw_res = self.client.post(
+            reverse('core:transfers'),
+            {
+                'source_group_id': str(src.id),
+                'destination_invite_code': dst.invitation_code,
+                'amount': '50.00',
+                'payment_reason': 'ELECTRICITY',
+                'description': 'Unauthorized viewer transfer',
+                'idempotency_key': 'vw-xfer-1',
+            },
+        )
+        self.assertEqual(vw_res.status_code, 403)
+
+        # Cross-currency rejected
+        with self.assertRaises(ValidationError):
+            execute_internal_transfer(
+                source_group=src,
+                destination_group=eur,
+                actor=self.owner,
+                amount='50.00',
+                payment_reason='OTHER_EXPENSES',
+                description='Bad currency',
+                idempotency_key='bad-curr-1',
+            )
+
+        # Insufficient funds rejected
+        with self.assertRaises(InsufficientFundsError):
+            execute_internal_transfer(
+                source_group=src,
+                destination_group=dst,
+                actor=self.owner,
+                amount='900.00',
+                payment_reason='HOUSE_RENT',
+                description='Too high',
+                idempotency_key='insuff-1',
+            )
+
+        # Cross-group transfer via Web (/transfers/) using destination invite code + recipient email
+        self.client.force_login(self.owner)
+        web_xfer = self.client.post(
+            reverse('core:transfers'),
+            {
+                'source_group_id': str(src.id),
+                'destination_invite_code': dst.invitation_code,
+                'recipient_email': self.member.email,
+                'amount': '125.00',
+                'payment_reason': 'HOUSE_RENT',
+                'description': 'Monthly shared rent allocation',
+                'idempotency_key': 'web-xfer-1',
+            },
+        )
+        self.assertRedirects(web_xfer, f"{reverse('core:transfers')}?group={src.id}")
+        src.wallet.refresh_from_db()
+        dst.wallet.refresh_from_db()
+        self.assertEqual(src.wallet.available_balance, Decimal('375.0000'))
+        self.assertEqual(dst.wallet.available_balance, Decimal('125.0000'))
+
+        # Paired transactions created and single-sided reversal is blocked
+        out_tx = Transaction.objects.get(idempotency_key='xfer-out:web-xfer-1')
+        in_tx = Transaction.objects.get(idempotency_key='xfer-in:web-xfer-1')
+        self.assertEqual(out_tx.transaction_type, Transaction.TransactionType.TRANSFER_OUT)
+        self.assertEqual(in_tx.transaction_type, Transaction.TransactionType.TRANSFER_IN)
+        with self.assertRaises(ValidationError):
+            reverse_settled_transaction(
+                original_tx=out_tx,
+                actor=self.owner,
+                reversal_reason='Try single-sided reverse',
+                idempotency_key='rev-xfer-blocked',
+            )
+
+        # Conflicting idempotency key blocked; matching DRF API transfer succeeds
+        with self.assertRaises(DuplicateTransactionError):
+            execute_internal_transfer(
+                source_group=src,
+                destination_group=dst,
+                actor=self.owner,
+                amount='75.00',
+                payment_reason='FOOD',
+                description='Conflicting key reuse',
+                idempotency_key='web-xfer-1',
+            )
+
+        api_xfer = self.client.post(
+            reverse('core:api-transfers'),
+            data=json.dumps(
+                {
+                    'source_group_id': str(src.id),
+                    'destination_invitation_code': dst.invitation_code,
+                    'amount': '25.00',
+                    'payment_reason': 'INTERNET',
+                    'description': 'API fiber split',
+                    'idempotency_key': 'api-xfer-1',
+                }
+            ),
+            content_type='application/json',
+        )
+        self.assertEqual(api_xfer.status_code, 201)
+        src.wallet.refresh_from_db()
+        dst.wallet.refresh_from_db()
+        self.assertEqual(src.wallet.available_balance, Decimal('350.0000'))
+        self.assertEqual(dst.wallet.available_balance, Decimal('150.0000'))
+        self.assertEqual(self.client.get(reverse('core:api-transfers')).status_code, 200)

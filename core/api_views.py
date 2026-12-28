@@ -39,10 +39,12 @@ from .services import (
     InsufficientFundsError,
     approve_contribution_request,
     approve_payment_request,
+    clear_pending_contribution,
     create_group_announcement,
     create_group_with_wallet,
     create_recurring_payment,
     deposit_to_group_wallet,
+    execute_internal_transfer,
     get_group_analytics_report,
     get_group_member_spending,
     get_group_wallet_summary,
@@ -130,7 +132,7 @@ def api_groups(request):
             currency=request.data.get('currency', 'USD'),
             description=request.data.get('description', ''),
             target_amount=request.data.get('target_amount', '0'),
-            max_members=request.data.get('max_members', 20),
+            max_members=request.data.get('max_members', 10),
             auto_approve_limit=request.data.get('auto_approve_limit', '50'),
         )
     except (ValidationError, ValueError, TypeError, InvalidOperation) as exc:
@@ -451,9 +453,15 @@ def api_contribution_decision(request, contribution_id):
                 reviewer=request.user,
                 decision_note=note,
             )
+        elif decision == 'CLEAR_ACH':
+            updated = clear_pending_contribution(
+                contribution_request=contrib,
+                actor=request.user,
+                decision_note=note,
+            )
         else:
             return Response(
-                {'detail': 'decision must be APPROVE or REJECT.'},
+                {'detail': 'decision must be APPROVE, REJECT, or CLEAR_ACH.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
     except PermissionDenied as exc:
@@ -929,3 +937,98 @@ def api_group_chat(request, group_id):
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     except ValidationError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsVerifiedAuthenticated])
+@throttle_classes([FinancialRateThrottle])
+def api_transfers(request):
+    """List internal wallet transfers for user's groups or execute a simulated transfer."""
+    group_ids = list(
+        GroupMembership.objects.filter(
+            user=request.user,
+            status=GroupMembership.Status.ACTIVE,
+        ).values_list('group_id', flat=True)
+    )
+    if request.method == 'GET':
+        qs = (
+            Transaction.objects.filter(
+                group_id__in=group_ids,
+                transaction_type__in=[
+                    Transaction.TransactionType.TRANSFER_OUT,
+                    Transaction.TransactionType.TRANSFER_IN,
+                ],
+            )
+            .select_related('group', 'initiated_by', 'approved_by')
+            .order_by('-created_at')[:50]
+        )
+        return Response(TransactionSerializer(qs, many=True).data)
+
+    source_group_id = request.data.get('source_group_id')
+    dest_group_id = request.data.get('destination_group_id')
+    dest_invite_code = (request.data.get('destination_invitation_code') or '').strip()
+    recipient_email = (request.data.get('recipient_email') or '').strip().lower()
+    amount = request.data.get('amount')
+    payment_reason = (request.data.get('payment_reason') or '').strip()
+    description = (request.data.get('description') or '').strip()
+    idempotency_key = request.data.get('idempotency_key') or str(uuid.uuid4())
+
+    if not source_group_id or not amount or not payment_reason or not description:
+        return Response(
+            {'detail': 'source_group_id, amount, payment_reason, and description are required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    source_group = get_object_or_404(Group, pk=source_group_id)
+    dest_group = None
+    if dest_invite_code:
+        dest_group = get_object_or_404(Group, invitation_code__iexact=dest_invite_code)
+    elif dest_group_id:
+        dest_group = get_object_or_404(Group, pk=dest_group_id)
+        if not GroupMembership.objects.filter(
+            group=dest_group, user=request.user, status=GroupMembership.Status.ACTIVE
+        ).exists():
+            return Response(
+                {'detail': 'Destination group requires membership or an invitation code.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+    else:
+        return Response(
+            {'detail': 'destination_group_id or destination_invitation_code is required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    recipient_user = None
+    if recipient_email:
+        from django.contrib.auth import get_user_model
+
+        UserModel = get_user_model()
+        recipient_user = UserModel.objects.filter(email__iexact=recipient_email, is_active=True).first()
+        if not recipient_user:
+            return Response({'detail': 'Recipient user not found.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        out_tx, in_tx = execute_internal_transfer(
+            source_group=source_group,
+            destination_group=dest_group,
+            actor=request.user,
+            amount=amount,
+            payment_reason=payment_reason,
+            description=description,
+            idempotency_key=idempotency_key,
+            recipient_user=recipient_user,
+        )
+    except PermissionDenied as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except DuplicateTransactionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+    except (InsufficientFundsError, ValidationError, ValueError, TypeError, InvalidOperation) as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response(
+        {
+            'outgoing': TransactionSerializer(out_tx).data,
+            'incoming': TransactionSerializer(in_tx).data,
+        },
+        status=status.HTTP_201_CREATED,
+    )

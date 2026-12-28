@@ -257,7 +257,7 @@ class CreateGroupForm(forms.Form):
     name = forms.CharField(max_length=120, strip=True)
     currency = forms.ChoiceField(choices=CurrencyChoices.choices, initial=CurrencyChoices.USD)
     target_amount = forms.DecimalField(max_digits=19, decimal_places=4, min_value=0, required=False, initial=0)
-    max_members = forms.IntegerField(min_value=10, max_value=20, required=False, initial=20)
+    max_members = forms.IntegerField(min_value=2, max_value=10, required=False, initial=10)
     auto_approve_limit = forms.DecimalField(max_digits=19, decimal_places=4, min_value=0, initial=50)
     description = forms.CharField(max_length=500, strip=True, required=False)
 
@@ -396,3 +396,44 @@ class GroupAnnouncementForm(forms.Form):
     group_id = forms.UUIDField()
     title = forms.CharField(max_length=120, strip=True)
     message = forms.CharField(max_length=1000, strip=True, widget=forms.Textarea)
+
+
+class MfaCodeForm(forms.Form):
+    code = forms.CharField(max_length=16, strip=True)
+
+    def clean_code(self):
+        raw = self.cleaned_data['code'].strip().replace(' ', '').replace('-', '')
+        if len(raw) != 6 or not raw.isdigit():
+            raise ValidationError('Enter a valid 6-digit authenticator code.')
+        return raw
+
+
+class InternalTransferForm(forms.Form):
+    source_group_id = forms.UUIDField()
+    destination_group_id = forms.UUIDField(required=False)
+    destination_invite_code = forms.CharField(max_length=24, strip=True, required=False)
+    recipient_email = forms.EmailField(required=False)
+    amount = forms.DecimalField(max_digits=19, decimal_places=4, min_value=1)
+    payment_reason = forms.ChoiceField(
+        choices=[('', '-- Select transfer reason --')] + list(PaymentRequest.PaymentReason.choices),
+        required=True,
+        error_messages={'required': 'Please select a transfer reason.'},
+    )
+    description = forms.CharField(max_length=255, strip=True)
+    idempotency_key = forms.CharField(max_length=128, strip=True)
+
+    def clean(self):
+        cleaned = super().clean()
+        dest_id = cleaned.get('destination_group_id')
+        dest_code = (cleaned.get('destination_invite_code') or '').strip()
+        if not dest_id and not dest_code:
+            self.add_error(
+                'destination_group_id',
+                'Select a destination shared account or enter a destination invitation code.',
+            )
+        if dest_id and cleaned.get('source_group_id') == dest_id:
+            self.add_error(
+                'destination_group_id',
+                'Source and destination shared accounts must be different.',
+            )
+        return cleaned

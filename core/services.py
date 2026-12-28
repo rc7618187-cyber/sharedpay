@@ -365,6 +365,340 @@ def reject_contribution_request(*, contribution_request, reviewer, decision_note
 
 
 @transaction.atomic
+def clear_pending_contribution(*, contribution_request, actor, decision_note=''):
+    """
+    Settle a PENDING ACH ContributionRequest (OWNER/ADMIN only), moving funds
+    atomically from GroupWallet.pending_balance to available_balance.
+    """
+    contrib = ContributionRequest.objects.select_for_update().get(pk=contribution_request.pk)
+    if contrib.status != ContributionRequest.Status.PENDING:
+        raise ValidationError('Only pending ACH contributions awaiting bank settlement can be cleared.')
+
+    _assert_active_contributor(
+        contrib.group,
+        actor,
+        {GroupMembership.Role.OWNER, GroupMembership.Role.ADMIN},
+    )
+
+    wallet = GroupWallet.objects.select_for_update().get(pk=contrib.wallet_id)
+    if contrib.group.status != Group.Status.ACTIVE:
+        raise ValidationError('Cannot settle pending ACH deposits for a non-active group.')
+    if wallet.status != GroupWallet.Status.ACTIVE:
+        raise ValidationError('Cannot settle pending ACH deposits while wallet is frozen or closed.')
+    if wallet.pending_balance < contrib.amount:
+        raise ValidationError('Wallet pending balance is lower than the pending contribution amount.')
+
+    pending_before = wallet.pending_balance
+    avail_before = wallet.available_balance
+    wallet.pending_balance = pending_before - contrib.amount
+    wallet.available_balance = avail_before + contrib.amount
+    wallet.version += 1
+    wallet.save(update_fields=['available_balance', 'pending_balance', 'version', 'updated_at'])
+
+    now = timezone.now()
+    if contrib.transaction_id:
+        tx = Transaction.objects.select_for_update().get(pk=contrib.transaction_id)
+        if tx.status != Transaction.Status.PENDING:
+            raise ValidationError('Linked deposit transaction is no longer in pending state.')
+        tx.status = Transaction.Status.SETTLED
+        tx.approved_by = actor
+        tx.balance_before = avail_before
+        tx.balance_after = wallet.available_balance
+        tx.reason_label = 'ACH Deposit Cleared'
+        tx.settled_at = now
+        tx.metadata = {
+            **(tx.metadata or {}),
+            'ach_cleared': True,
+            'cleared_by': actor.email,
+            'decision_note': decision_note,
+        }
+        tx.save()
+    else:
+        tx = Transaction.objects.create(
+            group=contrib.group,
+            wallet=wallet,
+            initiated_by=contrib.contributor,
+            approved_by=actor,
+            transaction_type=Transaction.TransactionType.DEPOSIT,
+            direction=Transaction.Direction.CREDIT,
+            status=Transaction.Status.SETTLED,
+            amount=contrib.amount,
+            currency=wallet.currency,
+            balance_before=avail_before,
+            balance_after=wallet.available_balance,
+            reference_code=_generate_ref('DEP'),
+            idempotency_key=f'tx:{contrib.idempotency_key}',
+            counterparty_name=f'{contrib.group.name} (Shared Wallet)',
+            reason_label='ACH Deposit Cleared',
+            description=contrib.note or f'Cleared ACH deposit via {contrib.payment_method}',
+            metadata={'ach_cleared': True, 'cleared_by': actor.email},
+            settled_at=now,
+        )
+        contrib.transaction = tx
+
+    contrib.status = ContributionRequest.Status.SETTLED
+    contrib.reviewed_by = actor
+    contrib.decision_note = decision_note
+    contrib.reviewed_at = now
+    contrib.settled_at = now
+    contrib.save(
+        update_fields=[
+            'status',
+            'reviewed_by',
+            'decision_note',
+            'reviewed_at',
+            'settled_at',
+            'transaction',
+        ]
+    )
+
+    Notification.objects.create(
+        recipient=contrib.contributor,
+        group=contrib.group,
+        notification_type=Notification.NotificationType.APPROVAL,
+        title=f'ACH Deposit Cleared in {contrib.group.name}',
+        message=f'Your pending {contrib.amount:.2f} {contrib.currency} ACH deposit cleared into the available demo balance.',
+        action_url=f'/contributions/?group={contrib.group_id}',
+    )
+    AuditLog.objects.create(
+        actor=actor,
+        group=contrib.group,
+        action='ACH_CONTRIBUTION_CLEARED',
+        target_model='ContributionRequest',
+        target_id=str(contrib.id),
+        before_state={'available_balance': str(avail_before), 'pending_balance': str(pending_before)},
+        after_state={
+            'available_balance': str(wallet.available_balance),
+            'pending_balance': str(wallet.pending_balance),
+            'transaction_id': str(tx.id),
+        },
+    )
+    return contrib
+
+
+@transaction.atomic
+def execute_internal_transfer(
+    *,
+    source_group,
+    destination_group,
+    actor,
+    amount,
+    payment_reason,
+    description,
+    idempotency_key,
+    recipient_user=None,
+):
+    """
+    Atomically transfer simulated demo funds from one active GroupWallet to another
+    active same-currency GroupWallet using deterministic UUID row locking.
+    """
+    idempotency_key = (str(idempotency_key or '')).strip()
+    if not idempotency_key:
+        raise ValidationError('A valid idempotency key is required for internal transfers.')
+
+    amount = _parse_decimal(amount, field_name='Transfer amount')
+    if not payment_reason or payment_reason not in PaymentRequest.PaymentReason.values:
+        raise ValidationError('A valid payment reason is required for internal transfers.')
+
+    description = (description or '').strip()
+    if not description:
+        raise ValidationError('A transfer description is required.')
+
+    if source_group.id == destination_group.id:
+        raise ValidationError('Source and destination shared accounts must be different.')
+    if source_group.status != Group.Status.ACTIVE:
+        raise ValidationError('Source shared account must be active.')
+    if destination_group.status != Group.Status.ACTIVE:
+        raise ValidationError('Destination shared account must be active.')
+    if source_group.currency != destination_group.currency:
+        raise ValidationError(
+            f'Currency mismatch: cannot transfer from {source_group.currency} to {destination_group.currency}.'
+        )
+
+    membership = _assert_active_contributor(
+        source_group,
+        actor,
+        {
+            GroupMembership.Role.OWNER,
+            GroupMembership.Role.ADMIN,
+            GroupMembership.Role.MEMBER,
+        },
+    )
+    if not membership.can_make_payments:
+        raise PermissionDenied('Payments and transfers are disabled for your membership.')
+
+    limit = SpendingLimit.objects.filter(group=source_group).first()
+    if limit and membership.role == GroupMembership.Role.MEMBER and not limit.member_payments_enabled:
+        raise PermissionDenied('Member payments and transfers are disabled by the Group Administrator.')
+    if limit and amount > limit.single_transaction_max:
+        raise ValidationError('Transfer amount exceeds the source group single-transaction limit.')
+
+    if recipient_user is not None:
+        is_dest_member = GroupMembership.objects.filter(
+            group=destination_group,
+            user=recipient_user,
+            status=GroupMembership.Status.ACTIVE,
+        ).exists()
+        if not is_dest_member:
+            raise ValidationError('Selected recipient user is not an active member of the destination group.')
+
+    # Lock both wallets in deterministic UUID order to avoid PostgreSQL deadlocks.
+    ordered_group_ids = sorted([source_group.id, destination_group.id], key=lambda gid: str(gid))
+    locked_wallets = {
+        w.group_id: w
+        for w in GroupWallet.objects.select_for_update()
+        .filter(group_id__in=ordered_group_ids)
+        .order_by('group_id')
+    }
+    source_wallet = locked_wallets[source_group.id]
+    dest_wallet = locked_wallets[destination_group.id]
+
+    existing_out = Transaction.objects.filter(idempotency_key=f'xfer-out:{idempotency_key}').first()
+    if existing_out:
+        existing_in = Transaction.objects.filter(idempotency_key=f'xfer-in:{idempotency_key}').first()
+        pair_group_id = (existing_out.metadata or {}).get('destination_group_id')
+        if (
+            existing_out.group_id != source_group.id
+            or pair_group_id != str(destination_group.id)
+            or existing_out.amount != amount
+            or not existing_in
+        ):
+            raise DuplicateTransactionError('Idempotency key already used for a different transfer.')
+        return existing_out, existing_in
+
+    if source_wallet.status != GroupWallet.Status.ACTIVE:
+        raise ValidationError('Source shared wallet is currently frozen or closed.')
+    if dest_wallet.status != GroupWallet.Status.ACTIVE:
+        raise ValidationError('Destination shared wallet is currently frozen or closed.')
+    if source_wallet.available_balance < amount:
+        raise InsufficientFundsError('Insufficient available balance in the source shared account.')
+
+    src_before = source_wallet.available_balance
+    dst_before = dest_wallet.available_balance
+    source_wallet.available_balance = src_before - amount
+    source_wallet.version += 1
+    dest_wallet.available_balance = dst_before + amount
+    dest_wallet.version += 1
+
+    source_wallet.save(update_fields=['available_balance', 'version', 'updated_at'])
+    dest_wallet.save(update_fields=['available_balance', 'version', 'updated_at'])
+
+    now = timezone.now()
+    reason_label = PaymentRequest.PaymentReason(payment_reason).label
+    dest_label = (
+        f'{destination_group.name} ({recipient_user.email})'
+        if recipient_user is not None
+        else destination_group.name
+    )
+    out_ref = _generate_ref('XFR')
+    in_ref = _generate_ref('XFI')
+
+    out_tx = Transaction.objects.create(
+        group=source_group,
+        wallet=source_wallet,
+        initiated_by=actor,
+        approved_by=actor,
+        transaction_type=Transaction.TransactionType.TRANSFER_OUT,
+        direction=Transaction.Direction.DEBIT,
+        status=Transaction.Status.SETTLED,
+        amount=amount,
+        currency=source_wallet.currency,
+        balance_before=src_before,
+        balance_after=source_wallet.available_balance,
+        reference_code=out_ref,
+        idempotency_key=f'xfer-out:{idempotency_key}',
+        counterparty_name=dest_label,
+        reason_label=reason_label,
+        description=f'[{reason_label}] Internal transfer to {dest_label}: {description}'[:255],
+        metadata={
+            'internal_transfer': True,
+            'destination_group_id': str(destination_group.id),
+            'destination_group_name': destination_group.name,
+            'recipient_user_id': str(recipient_user.id) if recipient_user else '',
+            'recipient_email': recipient_user.email if recipient_user else '',
+            'paired_reference': in_ref,
+            'payment_reason': payment_reason,
+            'demo_money': True,
+        },
+        settled_at=now,
+    )
+
+    in_tx = Transaction.objects.create(
+        group=destination_group,
+        wallet=dest_wallet,
+        initiated_by=recipient_user or actor,
+        approved_by=actor,
+        transaction_type=Transaction.TransactionType.TRANSFER_IN,
+        direction=Transaction.Direction.CREDIT,
+        status=Transaction.Status.SETTLED,
+        amount=amount,
+        currency=dest_wallet.currency,
+        balance_before=dst_before,
+        balance_after=dest_wallet.available_balance,
+        reference_code=in_ref,
+        idempotency_key=f'xfer-in:{idempotency_key}',
+        counterparty_name=f'{source_group.name} ({actor.email})',
+        reason_label=reason_label,
+        description=f'[{reason_label}] Internal transfer from {source_group.name}: {description}'[:255],
+        metadata={
+            'internal_transfer': True,
+            'source_group_id': str(source_group.id),
+            'source_group_name': source_group.name,
+            'sender_email': actor.email,
+            'paired_reference': out_ref,
+            'payment_reason': payment_reason,
+            'demo_money': True,
+        },
+        settled_at=now,
+    )
+
+    Notification.objects.create(
+        recipient=actor,
+        group=source_group,
+        notification_type=Notification.NotificationType.PAYMENT_SUCCESS,
+        title=f'Internal Transfer Sent ({source_group.name})',
+        message=f'Transferred {amount:.2f} {source_wallet.currency} to {dest_label} ({out_ref}).',
+        action_url=f'/transfers/?group={source_group.id}',
+    )
+    dest_notify_ids = list(
+        GroupMembership.objects.filter(
+            group=destination_group,
+            role__in=[GroupMembership.Role.OWNER, GroupMembership.Role.ADMIN],
+            status=GroupMembership.Status.ACTIVE,
+        ).values_list('user_id', flat=True)
+    )
+    if recipient_user is not None:
+        dest_notify_ids.append(recipient_user.id)
+    for uid in dict.fromkeys(dest_notify_ids):
+        Notification.objects.create(
+            recipient_id=uid,
+            group=destination_group,
+            notification_type=Notification.NotificationType.DEPOSIT,
+            title=f'Internal Transfer Received ({destination_group.name})',
+            message=f'Received {amount:.2f} {dest_wallet.currency} from {source_group.name} via {actor.email} ({in_ref}).',
+            action_url=f'/transactions/?group={destination_group.id}',
+        )
+
+    AuditLog.objects.create(
+        actor=actor,
+        group=source_group,
+        action='INTERNAL_TRANSFER_COMPLETED',
+        target_model='Transaction',
+        target_id=str(out_tx.id),
+        before_state={'source_balance': str(src_before), 'destination_balance': str(dst_before)},
+        after_state={
+            'source_balance': str(source_wallet.available_balance),
+            'destination_balance': str(dest_wallet.available_balance),
+            'destination_group_id': str(destination_group.id),
+            'amount': str(amount),
+            'out_ref': out_ref,
+            'in_ref': in_ref,
+        },
+    )
+    return out_tx, in_tx
+
+
+@transaction.atomic
 def set_contribution_approval_required(*, group, actor, required: bool):
     """Allow Group Owner/Admin to enable or disable contribution approval for a group."""
     _assert_active_contributor(
@@ -985,14 +1319,14 @@ def create_group_with_wallet(
     currency='USD',
     description='',
     target_amount=Decimal('0.0000'),
-    max_members=20,
+    max_members=10,
     auto_approve_limit=Decimal('50.0000'),
     daily_payout_cap=Decimal('2500.0000'),
 ):
     """Atomically create a Group, GroupWallet, SpendingLimit, OWNER membership, and AuditLog."""
     max_members = int(max_members)
-    if max_members < 10 or max_members > 20:
-        raise ValidationError('Group capacity must be between 10 and 20 members.')
+    if max_members < 2 or max_members > 10:
+        raise ValidationError('Group capacity must be between 2 and 10 members.')
     currency = (currency or 'USD').strip().upper()
     if currency not in CurrencyChoices.values:
         raise ValidationError('Unsupported currency code.')
@@ -1801,6 +2135,13 @@ def reverse_settled_transaction(*, original_tx, actor, reversal_reason, idempote
         raise ValidationError('Only completed (settled) transactions can be reversed.')
     if tx.transaction_type == Transaction.TransactionType.REVERSAL:
         raise ValidationError('A reversal entry cannot be reversed again.')
+    if tx.transaction_type in {
+        Transaction.TransactionType.TRANSFER_OUT,
+        Transaction.TransactionType.TRANSFER_IN,
+    }:
+        raise ValidationError(
+            'Internal wallet transfers affect two accounts and cannot be reversed on one side; submit a return transfer instead.'
+        )
     if tx.direction not in {Transaction.Direction.CREDIT, Transaction.Direction.DEBIT}:
         raise ValidationError('Only credit or debit transactions can be reversed.')
 

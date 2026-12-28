@@ -30,9 +30,9 @@ What was **not checked / requires specialist or external review**:
 2. Penetration testing against the live Vercel production endpoint (prohibited/out-of-scope during audit).
 3. Formal accessibility/WCAG automated audit (`axe-core` / Lighthouse CLI).
 
-### Remaining Open Security Recommendations (Accepted Risk / Future Backlog)
-1. **Distributed Rate Limiting Cache:** `config/settings.py` still defaults to `LocMemCache` on Vercel serverless; attach Upstash Redis / Vercel KV for global cross-instance brute-force enforcement.
-2. **Real MFA Challenge on Login:** `User.mfa_enabled` is currently a stored preference without TOTP/OTP enforcement in `login_view`.
+### Remaining Open Security Recommendations (Accepted Risk / Infrastructure Backlog)
+1. **Distributed Rate Limiting Cache:** `config/settings.py` now supports `REDIS_URL` (`django.core.cache.backends.redis.RedisCache`) when configured, falling back to `LocMemCache` when unset; attach Upstash Redis / Vercel KV on Vercel serverless for global cross-instance brute-force enforcement.
+2. **Real MFA Challenge on Login (Implemented):** `User.mfa_enabled` now enforces an RFC 6238 6-digit TOTP challenge (`/login/2fa/` via `core/mfa.py`) with 5-attempt lockout, rate limiting, and single-window anti-replay protection whenever `mfa_secret` is enrolled.
 3. **Production Default Admin Policy:** Disable or clear `ensure_default_admin` fallback credentials (`DEFAULT_ADMIN_PASSWORD`) via explicit production env config once the initial admin password has been changed in production.
 4. **Strict `ALLOWED_HOSTS` / `CSRF_TRUSTED_ORIGINS` & CSP Header:** Narrow `.vercel.app` wildcard to exact production hostname(s) and add a strict `Content-Security-Policy` after moving remaining inline scripts/styles into `static/`.
-5. **Rotate Neon DB Credential:** Rotate the Neon PostgreSQL password in Neon Console since the connection string was pasted during deployment setup.
+5. **Credential Hygiene:** Ensure rotated Neon DB and production Admin passwords remain updated in Vercel Environment Variables only (never committed).

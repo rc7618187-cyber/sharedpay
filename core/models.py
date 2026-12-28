@@ -39,6 +39,7 @@ class User(AbstractUser):
     )
     is_email_verified = models.BooleanField(default=False)
     mfa_enabled = models.BooleanField(default=False)
+    mfa_secret = models.CharField(max_length=64, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -132,7 +133,7 @@ class Group(models.Model):
         decimal_places=4,
         default=Decimal('0.0000'),
     )
-    max_members = models.PositiveSmallIntegerField(default=20)
+    max_members = models.PositiveSmallIntegerField(default=10)
     invitation_code = models.CharField(
         max_length=24,
         unique=True,
@@ -171,8 +172,8 @@ class Group(models.Model):
                 name='chk_group_target_non_negative',
             ),
             models.CheckConstraint(
-                condition=Q(max_members__gte=10) & Q(max_members__lte=20),
-                name='chk_group_max_members_10_to_20',
+                condition=Q(max_members__gte=2) & Q(max_members__lte=10),
+                name='chk_group_max_members_2_to_10',
             ),
         ]
 
@@ -335,6 +336,8 @@ class Transaction(models.Model):
         FEE = 'FEE', 'Platform Fee'
         REFUND = 'REFUND', 'Refund'
         REVERSAL = 'REVERSAL', 'Reversal Correction'
+        TRANSFER_OUT = 'TRANSFER_OUT', 'Internal Transfer Out'
+        TRANSFER_IN = 'TRANSFER_IN', 'Internal Transfer In'
         RECURRING_PAYOUT = 'RECURRING_PAYOUT', 'Recurring Payout'
 
     class Direction(models.TextChoices):

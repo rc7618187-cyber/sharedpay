@@ -36,6 +36,8 @@
                 <option value="all" {% if filters.type == 'all' %}selected{% endif %}>All Types</option>
                 <option value="DEPOSIT" {% if filters.type == 'DEPOSIT' %}selected{% endif %}>Deposit</option>
                 <option value="PAYOUT" {% if filters.type == 'PAYOUT' %}selected{% endif %}>Payout</option>
+                <option value="TRANSFER_OUT" {% if filters.type == 'TRANSFER_OUT' %}selected{% endif %}>Internal Transfer Out</option>
+                <option value="TRANSFER_IN" {% if filters.type == 'TRANSFER_IN' %}selected{% endif %}>Internal Transfer In</option>
                 <option value="REVERSAL" {% if filters.type == 'REVERSAL' %}selected{% endif %}>Reversal Correction</option>
                 <option value="RESERVE" {% if filters.type == 'RESERVE' %}selected{% endif %}>Reserve Hold</option>
                 <option value="RELEASE" {% if filters.type == 'RELEASE' %}selected{% endif %}>Reserve Release</option>
