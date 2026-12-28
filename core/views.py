@@ -167,20 +167,8 @@ def _send_password_reset_email(request, user):
 
 
 def verified_login_required(view_func):
-    """Require both authentication and verified email status."""
-
-    @login_required
-    @wraps(view_func)
-    def _wrapped(request, *args, **kwargs):
-        if not request.user.is_email_verified:
-            messages.warning(
-                request,
-                'Please verify your email address before accessing your workspace.',
-            )
-            return redirect('core:resend-verification')
-        return view_func(request, *args, **kwargs)
-
-    return _wrapped
+    """Require an active authenticated session."""
+    return login_required(view_func)
 
 
 def _is_authorized_admin(user):
@@ -212,13 +200,12 @@ def home(request):
 
 @rate_limit_post('auth_login', limit=15, window_seconds=60)
 def login_view(request):
-    """Authenticate user with email, password, verification check, and session expiry."""
-    if request.user.is_authenticated and request.user.is_email_verified:
+    """Authenticate user with email, password, and session expiry."""
+    if request.user.is_authenticated:
         return redirect('core:user-dashboard')
 
     next_url = request.POST.get('next') or request.GET.get('next', '')
     form = LoginForm(request=request, data=request.POST or None)
-    show_resend_link = False
 
     if request.method == 'POST':
         if form.is_valid():
@@ -250,8 +237,6 @@ def login_view(request):
                 target_id=(request.POST.get('username') or request.POST.get('email') or 'unknown')[:64],
                 ip_address=_get_client_ip(request),
             )
-            if form.unverified_user is not None:
-                show_resend_link = True
 
     return render(
         request,
@@ -260,26 +245,32 @@ def login_view(request):
             'active_page': 'login',
             'form': form,
             'next': next_url,
-            'show_resend_link': show_resend_link,
         },
     )
 
 
 @rate_limit_post('auth_register', limit=15, window_seconds=60)
 def register_view(request):
-    """Register a new user + UserProfile and send email verification link."""
-    if request.user.is_authenticated and request.user.is_email_verified:
+    """Register a new user + UserProfile and sign them in immediately."""
+    if request.user.is_authenticated:
         return redirect('core:user-dashboard')
 
     form = RegistrationForm(data=request.POST or None)
     if request.method == 'POST' and form.is_valid():
         user = form.save(ip_address=_get_client_ip(request))
-        _send_verification_email(request, user)
+        login(request, user)
+        AuditLog.objects.create(
+            actor=user,
+            action='USER_LOGIN',
+            target_model='User',
+            target_id=str(user.id),
+            ip_address=_get_client_ip(request),
+        )
         messages.success(
             request,
-            f'Account created for {user.email}. Please verify your email using the link sent to your inbox before signing in.',
+            f'Welcome to SharePay, {user.first_name or user.email}! Your account is ready.',
         )
-        return redirect('core:login')
+        return redirect('core:user-dashboard')
 
     return render(
         request,
@@ -2194,12 +2185,8 @@ def _render_profile_management(request, target_user, redirect_url):
                 email_changed = new_email != old_email
                 if email_changed:
                     target_user.email = new_email
-                    if request.user == target_user:
-                        target_user.is_email_verified = False
-                        target_user.save(update_fields=['email', 'is_email_verified', 'updated_at'])
-                        _send_verification_email(request, target_user)
-                    else:
-                        target_user.save(update_fields=['email', 'updated_at'])
+                    target_user.is_email_verified = True
+                    target_user.save(update_fields=['email', 'is_email_verified', 'updated_at'])
                     send_mail(
                         'SharePay Email Address Updated',
                         f'Your SharePay account email was changed from {old_email} to {new_email}.',
@@ -2221,12 +2208,6 @@ def _render_profile_management(request, target_user, redirect_url):
                     },
                     ip_address=_get_client_ip(request),
                 )
-                if email_changed and request.user == target_user:
-                    messages.warning(
-                        request,
-                        'Profile updated. Please verify your new email address using the link sent to your inbox.',
-                    )
-                    return redirect('core:resend-verification')
                 messages.success(request, 'Profile details updated successfully.')
                 return redirect(redirect_url)
 

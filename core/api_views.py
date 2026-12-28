@@ -105,9 +105,6 @@ def _require_group_membership(group, user, request=None):
 @permission_classes([IsVerifiedAuthenticated])
 def api_groups(request):
     """List groups the authenticated user belongs to, or create a new group + wallet."""
-    if not request.user.is_email_verified:
-        return Response({'detail': 'Verified email required.'}, status=status.HTTP_403_FORBIDDEN)
-
     if request.method == 'GET':
         groups = (
             Group.objects.filter(

@@ -313,48 +313,30 @@ class AuthenticationFlowTests(TestCase):
         self.assertEqual(bad_resp.status_code, 200)
         self.assertFalse(User.objects.filter(email='weak@sharedvault.io').exists())
 
-        # Valid registration creates unverified user with PBKDF2 hash & sends verification mail
+        # Valid registration creates verified user, logs them in directly, and redirects to dashboard
         resp = self._register_user('jane.doe@sharedvault.io')
-        self.assertRedirects(resp, self.login_url)
+        self.assertRedirects(resp, reverse('core:user-dashboard'))
 
         user = User.objects.get(email='jane.doe@sharedvault.io')
-        self.assertFalse(user.is_email_verified)
+        self.assertTrue(user.is_email_verified)
         self.assertTrue(user.password.startswith('pbkdf2_sha256$'))
         self.assertNotEqual(user.password, self.strong_password)
         self.assertEqual(user.profile.full_name, 'Jane Doe')
-        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(len(mail.outbox), 0)
+        # Newly registered user already has an active authenticated session on dashboard
+        self.assertEqual(self.client.get(reverse('core:user-dashboard')).status_code, 200)
 
-        # Duplicate email rejected
+        # Logout and duplicate email check + immediate re-login without email verification
+        self.client.post(self.logout_url)
         dup_resp = self._register_user('JANE.DOE@sharedvault.io')
         self.assertEqual(dup_resp.status_code, 200)
         self.assertContains(dup_resp, 'already exists')
 
-        # Unverified user cannot log in
-        login_unverified = self.client.post(
+        login_direct = self.client.post(
             self.login_url,
             {'email': 'jane.doe@sharedvault.io', 'password': self.strong_password},
         )
-        self.assertEqual(login_unverified.status_code, 200)
-        self.assertContains(login_unverified, 'not verified yet')
-
-        # Resend verification sends a fresh email
-        mail.outbox.clear()
-        resend_resp = self.client.post(self.resend_url, {'email': 'jane.doe@sharedvault.io'})
-        self.assertRedirects(resend_resp, self.login_url)
-        self.assertEqual(len(mail.outbox), 1)
-
-        verify_path = self._extract_path_from_mail(r'/verify-email/[^/\s]+/[^/\s]+/')
-        verify_resp = self.client.get(verify_path)
-        self.assertEqual(verify_resp.status_code, 200)
-        self.assertContains(verify_resp, 'Email Verified')
-
-        user.refresh_from_db()
-        self.assertTrue(user.is_email_verified)
-
-        # Verification token is single-use once verified
-        reuse_resp = self.client.get(verify_path)
-        self.assertEqual(reuse_resp.status_code, 200)
-        self.assertContains(reuse_resp, 'Invalid or Expired')
+        self.assertRedirects(login_direct, reverse('core:user-dashboard'))
 
     def test_login_session_expiry_and_protected_pages(self):
         protected_routes = [
@@ -563,29 +545,15 @@ class UserProfileManagementTests(TestCase):
                         'profile_picture': avatar,
                     },
                 )
-                self.assertRedirects(res, reverse('core:resend-verification'))
+                self.assertRedirects(res, reverse('core:profile'))
 
                 self.user_a.refresh_from_db()
                 self.user_a.profile.refresh_from_db()
                 self.assertEqual(self.user_a.email, 'alice.new@sharedvault.io')
-                self.assertFalse(self.user_a.is_email_verified)
+                self.assertTrue(self.user_a.is_email_verified)
                 self.assertEqual(self.user_a.profile.full_name, 'Alice Chen-Vance')
                 self.assertEqual(self.user_a.profile.phone_number, '+15557778888')
                 self.assertTrue(bool(self.user_a.profile.profile_picture.name))
-
-                # Re-verify the updated email before continuing workspace profile actions
-                from django.utils.encoding import force_bytes
-                from django.utils.http import urlsafe_base64_encode
-                from core.tokens import email_verification_token
-
-                uidb64 = urlsafe_base64_encode(force_bytes(self.user_a.pk))
-                tok = email_verification_token.make_token(self.user_a)
-                verify_res = self.client.get(
-                    reverse('core:verify-email', kwargs={'uidb64': uidb64, 'token': tok})
-                )
-                self.assertEqual(verify_res.status_code, 200)
-                self.user_a.refresh_from_db()
-                self.assertTrue(self.user_a.is_email_verified)
 
                 # Duplicate email belonging to user_b is rejected
                 dup_res = self.client.post(
@@ -2990,12 +2958,12 @@ class SecurityHardeningPhase16Tests(TestCase):
             is_email_verified=True,
         )
         self.unverified = User.objects.create_user(
-            username='s16_unverified',
-            email='s16unverified@sharedvault.io',
+            username='s16_inactive',
+            email='s16inactive@sharedvault.io',
             password=self.password,
             first_name='Uma',
-            last_name='Unverified',
-            is_email_verified=False,
+            last_name='Inactive',
+            is_active=False,
         )
         self.outsider = User.objects.create_user(
             username='s16_outsider',
@@ -3031,16 +2999,13 @@ class SecurityHardeningPhase16Tests(TestCase):
         cache.clear()
 
     def test_auth_csrf_rbac_wallet_isolation_and_audit_immutability(self):
-        # 1. Public health endpoint stays accessible; financial APIs deny anonymous & unverified callers
+        # 1. Public health endpoint stays accessible; financial APIs deny anonymous callers
         self.assertEqual(self.client.get(reverse('core:api-health')).status_code, 200)
         wallet_api = reverse('core:api-group-wallet', kwargs={'group_id': self.group.id})
         pay_api = reverse('core:api-group-payments', kwargs={'group_id': self.group.id})
         dep_api = reverse('core:api-group-deposit', kwargs={'group_id': self.group.id})
         self.assertIn(self.client.get(wallet_api).status_code, (401, 403))
-
-        self.client.force_login(self.unverified)
-        self.assertEqual(self.client.get(reverse('core:api-groups')).status_code, 403)
-        self.assertEqual(self.client.get(wallet_api).status_code, 403)
+        self.assertIn(self.client.get(reverse('core:api-groups')).status_code, (401, 403))
 
         # 2. CSRF protection blocks state-changing web & API requests missing CSRF token
         csrf_client = Client(enforce_csrf_checks=True)
@@ -3422,7 +3387,7 @@ class FullSystemAndConcurrencyPhase17Tests(TransactionTestCase):
 
     def test_complete_end_to_end_system_workflow_and_edge_cases(self):
         pw = 'VaultEnd2End17#!'
-        # 1. Registration + Email Verification + Login (User A = Owner)
+        # 1. Registration + Direct Auto-Login (User A = Owner)
         reg_res = self.client.post(
             reverse('core:register'),
             {
@@ -3436,21 +3401,9 @@ class FullSystemAndConcurrencyPhase17Tests(TransactionTestCase):
                 'accept_terms': 'on',
             },
         )
-        self.assertRedirects(reg_res, reverse('core:login'))
+        self.assertRedirects(reg_res, reverse('core:user-dashboard'))
         alice = User.objects.get(email='e2e_alice@sharedvault.io')
-        self.assertFalse(alice.is_email_verified)
-        self.assertEqual(len(mail.outbox), 1)
-        verify_match = re.search(r'/verify-email/[^/\s]+/[^/\s]+/', mail.outbox[0].body)
-        self.assertIsNotNone(verify_match)
-        self.assertEqual(self.client.get(verify_match.group(0)).status_code, 200)
-        alice.refresh_from_db()
         self.assertTrue(alice.is_email_verified)
-
-        login_res = self.client.post(
-            reverse('core:login'),
-            {'email': alice.email, 'password': pw},
-        )
-        self.assertRedirects(login_res, reverse('core:user-dashboard'))
 
         # 2. Group Creation + Second Member Registration & Join
         grp_res = self.client.post(
@@ -3857,6 +3810,9 @@ class AuditPhase2P0RegressionTests(TestCase):
             role=GroupMembership.Role.ADMIN,
             status=GroupMembership.Status.ACTIVE,
         )
+        # Deactivated or anonymous users are blocked from all workspace DRF endpoints
+        self.unverified.is_active = False
+        self.unverified.save(update_fields=['is_active'])
         self.client.force_login(self.unverified)
         for url in (
             reverse('core:api-group-contributions', kwargs={'group_id': group.id}),

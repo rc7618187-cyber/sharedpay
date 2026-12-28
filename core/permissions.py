@@ -2,9 +2,9 @@ from rest_framework import permissions, throttling
 
 
 class IsVerifiedAuthenticated(permissions.BasePermission):
-    """Require an active, authenticated user with verified email status."""
+    """Require an active, authenticated user session."""
 
-    message = 'Email verification and active authentication are required.'
+    message = 'Active authentication is required.'
 
     def has_permission(self, request, view):
         user = getattr(request, 'user', None)
@@ -12,7 +12,6 @@ class IsVerifiedAuthenticated(permissions.BasePermission):
             user
             and user.is_authenticated
             and user.is_active
-            and getattr(user, 'is_email_verified', False)
         )
 
 

@@ -60,7 +60,7 @@ class RegistrationForm(forms.Form):
             password=self.cleaned_data['password'],
             first_name=first_name,
             last_name=last_name,
-            is_email_verified=False,
+            is_email_verified=True,
         )
         UserProfile.objects.create(
             user=user,
@@ -74,7 +74,7 @@ class RegistrationForm(forms.Form):
             target_model='User',
             target_id=str(user.id),
             ip_address=ip_address,
-            after_state={'email': email, 'is_email_verified': False},
+            after_state={'email': email, 'is_email_verified': True},
         )
         return user
 
@@ -101,11 +101,6 @@ class LoginForm(forms.Form):
                 raise ValidationError('Invalid email or password. Please try again.')
             if not user.is_active:
                 raise ValidationError('This account has been deactivated. Contact support.')
-            if not user.is_email_verified:
-                self.unverified_user = user
-                raise ValidationError(
-                    'Your email address is not verified yet. Check your inbox or request a new verification link.'
-                )
             self.user_cache = user
         return cleaned
 
