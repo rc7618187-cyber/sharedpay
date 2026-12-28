@@ -27,6 +27,7 @@ urlpatterns = [
     path('payments/', views.payment_view, name='payments'),
     path('recurring-payments/', views.recurring_payments_view, name='recurring-payments'),
     path('notifications/', views.notifications_view, name='notifications'),
+    path('chat/', views.group_chat_view, name='group-chat'),
     path('analytics/', views.analytics_dashboard_view, name='analytics'),
     path('analytics/export/csv/', views.export_monthly_report_csv, name='export-monthly-report-csv'),
     path('analytics/export/pdf/', views.export_monthly_report_pdf, name='export-monthly-report-pdf'),
@@ -65,5 +66,6 @@ urlpatterns = [
     path('api/notifications/mark-all-read/', api_views.api_notifications_mark_all_read, name='api-notifications-mark-all-read'),
     path('api/notifications/<uuid:notif_id>/read/', api_views.api_notification_read, name='api-notification-read'),
     path('api/groups/<uuid:group_id>/announcements/', api_views.api_group_announcement, name='api-group-announcement'),
+    path('api/groups/<uuid:group_id>/chat/', api_views.api_group_chat, name='api-group-chat'),
     path('api/cron/process-recurring/', api_views.api_vercel_cron_process_recurring, name='api-cron-process-recurring'),
 ]

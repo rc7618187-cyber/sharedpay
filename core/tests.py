@@ -4104,3 +4104,125 @@ class AuditPhase2P1RegressionTests(TestCase):
         )
         self.assertFalse(form.is_valid())
         self.assertIn('profile_picture', form.errors)
+
+
+class AuditPhase3ChatAndPerformanceTests(TestCase):
+    def setUp(self):
+        self.password = 'AuditP3#2026!'
+        self.owner = User.objects.create_user(
+            username='p3_owner',
+            email='p3owner@sharepay.local',
+            password=self.password,
+            first_name='Owner',
+            last_name='P3',
+            is_email_verified=True,
+        )
+        self.member = User.objects.create_user(
+            username='p3_member',
+            email='p3member@sharepay.local',
+            password=self.password,
+            first_name='Member',
+            last_name='P3',
+            is_email_verified=True,
+        )
+        self.viewer = User.objects.create_user(
+            username='p3_viewer',
+            email='p3viewer@sharepay.local',
+            password=self.password,
+            first_name='Viewer',
+            last_name='P3',
+            is_email_verified=True,
+        )
+        self.outsider = User.objects.create_user(
+            username='p3_outsider',
+            email='p3outsider@sharepay.local',
+            password=self.password,
+            first_name='Outsider',
+            last_name='P3',
+            is_email_verified=True,
+        )
+
+    def test_group_chat_permissions_validation_and_sidebar_gating(self):
+        from core.services import update_member_role
+
+        group = create_group_with_wallet(owner=self.owner, name='Chat Cohort')
+        join_group_by_code(invitation_code=group.invitation_code, user=self.member)
+        viewer_ms = join_group_by_code(invitation_code=group.invitation_code, user=self.viewer)
+        update_member_role(
+            group=group,
+            actor=self.owner,
+            target_membership=viewer_ms,
+            new_role=GroupMembership.Role.VIEWER,
+        )
+
+        # Member can post & see Group Chat, but sidebar hides Admin Dashboard / Group Admin Controls
+        self.client.force_login(self.member)
+        dash_res = self.client.get(reverse('core:user-dashboard'))
+        self.assertEqual(dash_res.status_code, 200)
+        self.assertContains(dash_res, 'Group Chat')
+        self.assertNotContains(dash_res, 'Group Admin Controls')
+        self.assertNotContains(dash_res, 'Admin Dashboard')
+
+        chat_res = self.client.post(
+            f"{reverse('core:group-chat')}?group={group.id}",
+            {'group_id': str(group.id), 'body': 'Rent split is ready for review.'},
+            follow=True,
+        )
+        self.assertEqual(chat_res.status_code, 200)
+        self.assertContains(chat_res, 'Rent split is ready for review.')
+
+        # Viewer can read via API, blocked from posting (403)
+        self.client.force_login(self.viewer)
+        v_get = self.client.get(reverse('core:api-group-chat', kwargs={'group_id': group.id}))
+        self.assertEqual(v_get.status_code, 200)
+        self.assertEqual(len(v_get.json()), 1)
+        v_post = self.client.post(
+            reverse('core:api-group-chat', kwargs={'group_id': group.id}),
+            data=json.dumps({'body': 'Should be blocked'}),
+            content_type='application/json',
+        )
+        self.assertEqual(v_post.status_code, 403)
+
+        # Outsider blocked on chat API
+        self.client.force_login(self.outsider)
+        o_get = self.client.get(reverse('core:api-group-chat', kwargs={'group_id': group.id}))
+        self.assertEqual(o_get.status_code, 403)
+
+        # Invalid deposit shows feedback message cleanly instead of silent reload
+        self.client.force_login(self.owner)
+        bad_dep = self.client.post(
+            f"{reverse('core:shared-wallet')}?group={group.id}",
+            {'amount': '0', 'payment_method': 'CARD', 'idempotency_key': 'bad-dep-ui'},
+        )
+        self.assertEqual(bad_dep.status_code, 200)
+        self.assertContains(bad_dep, 'valid positive deposit amount')
+
+    def test_member_spending_aggregation_uses_constant_query_count(self):
+        from core.services import deposit_to_group_wallet, get_group_member_spending, submit_payment_request
+
+        group = create_group_with_wallet(owner=self.owner, name='N+1 Perf Group', max_members=15)
+        deposit_to_group_wallet(
+            group=group, user=self.owner, amount='5000.00', idempotency_key='perf-seed'
+        )
+        for idx in range(8):
+            u = User.objects.create_user(
+                username=f'perf_m_{idx}',
+                email=f'perfm{idx}@sharepay.local',
+                password=self.password,
+                is_email_verified=True,
+            )
+            join_group_by_code(invitation_code=group.invitation_code, user=u)
+            submit_payment_request(
+                group=group,
+                user=u,
+                amount='10.00',
+                recipient_name='Vendor',
+                payment_reason='FOOD',
+                reason='Team lunch',
+                idempotency_key=f'perf-pay-{idx}',
+            )
+
+        # Previously ~50 queries for 9 members; now <= 4 constant queries
+        with self.assertNumQueries(3):
+            rows = get_group_member_spending(group=group, actor=self.owner)
+        self.assertEqual(len(rows), 9)

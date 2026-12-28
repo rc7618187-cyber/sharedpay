@@ -26,6 +26,7 @@ from .permissions import FinancialRateThrottle, IsVerifiedAuthenticated
 from .security import get_client_ip
 from .serializers import (
     ContributionRequestSerializer,
+    GroupMessageSerializer,
     GroupSerializer,
     NotificationSerializer,
     PaymentRequestSerializer,
@@ -46,7 +47,9 @@ from .services import (
     get_group_member_spending,
     get_group_wallet_summary,
     join_group_by_code,
+    list_group_messages,
     mark_notifications_read_for_user,
+    post_group_message,
     process_due_recurring_payments,
     regenerate_invitation_code,
     reject_contribution_request,
@@ -112,6 +115,7 @@ def api_groups(request):
                 memberships__status=GroupMembership.Status.ACTIVE,
             )
             .select_related('wallet', 'spending_limit', 'owner')
+            .prefetch_related('memberships')
             .distinct()
             .order_by('-created_at')
         )
@@ -907,3 +911,24 @@ def api_vercel_cron_process_recurring(request):
 
     summary = process_due_recurring_payments()
     return Response(summary)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsVerifiedAuthenticated])
+def api_group_chat(request, group_id):
+    """List recent group chat messages or post a new message for active group members."""
+    group = get_object_or_404(Group, pk=group_id)
+    try:
+        if request.method == 'GET':
+            msgs = list_group_messages(group=group, viewer=request.user, limit=60)
+            return Response(GroupMessageSerializer(msgs, many=True).data)
+        msg = post_group_message(
+            group=group,
+            sender=request.user,
+            body=request.data.get('body', ''),
+        )
+        return Response(GroupMessageSerializer(msg).data, status=status.HTTP_201_CREATED)
+    except PermissionDenied as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except ValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)

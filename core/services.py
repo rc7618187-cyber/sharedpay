@@ -7,7 +7,7 @@ from dateutil.relativedelta import relativedelta
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
-from django.db.models.functions import TruncMonth
+from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -18,6 +18,7 @@ from .models import (
     Group,
     GroupInvitation,
     GroupMembership,
+    GroupMessage,
     GroupWallet,
     Notification,
     PaymentRequest,
@@ -1600,31 +1601,47 @@ def get_group_member_spending(*, group, actor):
         PaymentRequest.Status.PROCESSING,
         PaymentRequest.Status.SETTLED,
     ]
-    roster = (
+    roster = list(
         GroupMembership.objects.filter(group=group, status=GroupMembership.Status.ACTIVE)
         .select_related('user', 'user__profile')
         .order_by('joined_at')
     )
 
+    # Single aggregate query across all group members instead of per-member queries.
+    agg_rows = (
+        PaymentRequest.objects.filter(
+            group=group,
+            status__in=active_statuses,
+            settlement_transaction__reversal_entry__isnull=True,
+        )
+        .values('requested_by_id')
+        .annotate(
+            daily_spent=Coalesce(
+                Sum('amount', filter=Q(created_at__gte=today_start)), Decimal('0.0000')
+            ),
+            weekly_spent=Coalesce(
+                Sum('amount', filter=Q(created_at__gte=week_start)), Decimal('0.0000')
+            ),
+            monthly_spent=Coalesce(
+                Sum('amount', filter=Q(created_at__gte=month_start)), Decimal('0.0000')
+            ),
+            total_spent=Coalesce(Sum('amount'), Decimal('0.0000')),
+            request_count=Count('id'),
+        )
+    )
+    by_user = {r['requested_by_id']: r for r in agg_rows}
+
     rows = []
     for m in roster:
-        base_qs = PaymentRequest.objects.filter(
-            group=group,
-            requested_by=m.user,
-            status__in=active_statuses,
-        )
-        daily = base_qs.filter(created_at__gte=today_start).aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
-        weekly = base_qs.filter(created_at__gte=week_start).aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
-        monthly = base_qs.filter(created_at__gte=month_start).aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
-        total = base_qs.aggregate(total=Sum('amount'))['total'] or Decimal('0.0000')
+        stats = by_user.get(m.user_id) or {}
         rows.append(
             {
                 'membership': m,
-                'daily_spent': daily,
-                'weekly_spent': weekly,
-                'monthly_spent': monthly,
-                'total_spent': total,
-                'request_count': base_qs.count(),
+                'daily_spent': stats.get('daily_spent', Decimal('0.0000')),
+                'weekly_spent': stats.get('weekly_spent', Decimal('0.0000')),
+                'monthly_spent': stats.get('monthly_spent', Decimal('0.0000')),
+                'total_spent': stats.get('total_spent', Decimal('0.0000')),
+                'request_count': stats.get('request_count', 0),
             }
         )
     return rows
@@ -2457,6 +2474,47 @@ def create_group_announcement(*, group, actor, title, message):
         after_state={'title': title, 'recipients': len(created)},
     )
     return created
+
+
+@transaction.atomic
+def post_group_message(*, group, sender, body):
+    """Post a validated chat message from an active group contributor (excludes VIEWER)."""
+    _assert_active_contributor(
+        group,
+        sender,
+        {
+            GroupMembership.Role.OWNER,
+            GroupMembership.Role.ADMIN,
+            GroupMembership.Role.MEMBER,
+        },
+    )
+    cleaned = (body or '').strip()
+    if not cleaned:
+        raise ValidationError('Message cannot be empty.')
+    if len(cleaned) > 1000:
+        raise ValidationError('Message cannot exceed 1000 characters.')
+    return GroupMessage.objects.create(group=group, sender=sender, body=cleaned)
+
+
+def list_group_messages(*, group, viewer, limit=60):
+    """List recent chat messages for an active group member (including VIEWER)."""
+    _assert_active_contributor(
+        group,
+        viewer,
+        {
+            GroupMembership.Role.OWNER,
+            GroupMembership.Role.ADMIN,
+            GroupMembership.Role.MEMBER,
+            GroupMembership.Role.VIEWER,
+        },
+    )
+    recent = list(
+        GroupMessage.objects.filter(group=group)
+        .select_related('sender', 'sender__profile')
+        .order_by('-created_at')[:limit]
+    )
+    recent.reverse()
+    return recent
 
 
 def mark_notifications_read_for_user(*, user, notification_ids=None):

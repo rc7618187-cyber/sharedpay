@@ -7,6 +7,7 @@ from .models import (
     Group,
     GroupInvitation,
     GroupMembership,
+    GroupMessage,
     GroupWallet,
     Notification,
     PaymentRequest,
@@ -111,6 +112,14 @@ class RecurringPaymentExecutionAdmin(admin.ModelAdmin):
     list_filter = ('status', 'currency')
     search_fields = ('idempotency_key', 'recurring_payment__title')
     readonly_fields = ('id', 'executed_at')
+
+
+@admin.register(GroupMessage)
+class GroupMessageAdmin(admin.ModelAdmin):
+    list_display = ('group', 'sender', 'created_at')
+    list_filter = ('group',)
+    search_fields = ('sender__email', 'body', 'group__name')
+    readonly_fields = ('id', 'created_at')
 
 
 @admin.register(AuditLog)

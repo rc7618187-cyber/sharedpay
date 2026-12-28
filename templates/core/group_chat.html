@@ -1,0 +1,169 @@
+{% extends 'layouts/app_shell.html' %}
+
+{% block title %}Group Chat | SharePay{% endblock %}
+{% block page_heading %}Member Communication &amp; Chat{% endblock %}
+{% block page_subheading %}Group-scoped discussion thread for your shared account members{% endblock %}
+
+{% block workspace_content %}
+<div class="row g-4">
+    <div class="col-12">
+        <div class="sv-card p-3 p-md-4 d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3">
+            <form method="get" class="d-flex align-items-center gap-2 flex-wrap">
+                <label for="chatGroupSelect" class="form-label mb-0 fw-semibold">Shared Account:</label>
+                <select id="chatGroupSelect" name="group" class="form-select" style="min-width: 240px;" onchange="this.form.submit()">
+                    {% for m in memberships %}
+                        <option value="{{ m.group.id }}" {% if active_group and m.group.id == active_group.id %}selected{% endif %}>
+                            {{ m.group.name }} ({{ m.role }})
+                        </option>
+                    {% empty %}
+                        <option value="">No active groups</option>
+                    {% endfor %}
+                </select>
+            </form>
+            {% if active_group %}
+                <span class="badge bg-light text-dark border px-3 py-2">
+                    <i class="bi bi-people me-1"></i>{{ active_group.name }} &middot; Role: <strong>{{ my_membership.role }}</strong>
+                </span>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if not active_group %}
+        <div class="col-12">
+            <div class="sv-card p-5 text-center text-muted">
+                Join or create a shared group first to message group members.
+            </div>
+        </div>
+    {% else %}
+        <div class="col-lg-8">
+            <div class="sv-card p-4 d-flex flex-column" style="min-height: 460px;">
+                <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom">
+                    <h2 class="h6 fw-bold mb-0"><i class="bi bi-chat-dots-fill text-primary me-2"></i>{{ active_group.name }} Chat</h2>
+                    <button type="button" id="refreshChatBtn" class="btn btn-sm btn-outline-secondary">
+                        <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+                    </button>
+                </div>
+
+                <div id="chatMessagesContainer" class="flex-grow-1 overflow-auto pe-1 mb-3" style="max-height: 360px;">
+                    {% for msg in chat_messages %}
+                        <div class="p-3 mb-2 rounded-3 {% if msg.sender_id == request.user.id %}bg-primary bg-opacity-10 border border-primary border-opacity-25{% else %}bg-light border{% endif %}">
+                            <div class="d-flex justify-content-between align-items-center small mb-1">
+                                <strong class="text-dark">
+                                    {{ msg.sender.profile.full_name|default:msg.sender.email }}
+                                    <span class="text-muted fw-normal">({{ msg.sender.email }})</span>
+                                </strong>
+                                <span class="text-muted">{{ msg.created_at|date:"M d, H:i" }}</span>
+                            </div>
+                            <div class="text-body" style="white-space: pre-wrap;">{{ msg.body }}</div>
+                        </div>
+                    {% empty %}
+                        <p class="text-muted text-center my-5" id="emptyChatHint">No messages in this group yet. Start the conversation below.</p>
+                    {% endfor %}
+                </div>
+
+                {% if my_membership.role == 'VIEWER' %}
+                    <div class="alert alert-info mb-0 py-2 small">
+                        <i class="bi bi-eye me-1"></i>Viewers have read-only access to group chat.
+                    </div>
+                {% else %}
+                    <form method="post" action="{% url 'core:group-chat' %}?group={{ active_group.id }}" class="needs-validation" novalidate>
+                        {% csrf_token %}
+                        <input type="hidden" name="group_id" value="{{ active_group.id }}">
+                        <label for="chatBodyInput" class="form-label fw-medium">Message to {{ active_group.name }}</label>
+                        <div class="input-group">
+                            <input
+                                type="text"
+                                id="chatBodyInput"
+                                name="body"
+                                class="form-control"
+                                maxlength="1000"
+                                placeholder="Discuss bills, approvals, or wallet updates..."
+                                required
+                            >
+                            <button type="submit" class="btn btn-sv-primary px-4">
+                                <i class="bi bi-send-fill me-1"></i>Send
+                            </button>
+                        </div>
+                        <div class="invalid-feedback">Please enter a message before sending.</div>
+                    </form>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="sv-card p-4">
+                <h3 class="h6 fw-bold mb-2">Communication Policy</h3>
+                <p class="small text-muted mb-2">
+                    Messages are visible strictly to active members of <strong>{{ active_group.name }}</strong>.
+                </p>
+                <p class="small text-muted mb-3">
+                    Need to broadcast a formal alert? Group Owners and Admins can post pinned announcements in Notifications.
+                </p>
+                <a href="{% url 'core:notifications' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-primary w-100">
+                    Open Notification Center
+                </a>
+            </div>
+        </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{% if active_group %}
+<script>
+(() => {
+    const btn = document.getElementById("refreshChatBtn");
+    const box = document.getElementById("chatMessagesContainer");
+    if (!btn || !box) return;
+    const chatApiUrl = "{% url 'core:api-group-chat' active_group.id %}";
+    const myEmail = "{{ request.user.email|escapejs }}";
+
+    async function loadMessages() {
+        try {
+            const res = await fetch(chatApiUrl, { headers: { Accept: "application/json" } });
+            if (!res.ok) return;
+            const rows = await res.json();
+            box.textContent = "";
+            if (!rows.length) {
+                const p = document.createElement("p");
+                p.className = "text-muted text-center my-5";
+                p.textContent = "No messages in this group yet. Start the conversation below.";
+                box.appendChild(p);
+                return;
+            }
+            rows.forEach((m) => {
+                const card = document.createElement("div");
+                const isMine = m.sender_email === myEmail;
+                card.className = isMine
+                    ? "p-3 mb-2 rounded-3 bg-primary bg-opacity-10 border border-primary border-opacity-25"
+                    : "p-3 mb-2 rounded-3 bg-light border";
+
+                const hdr = document.createElement("div");
+                hdr.className = "d-flex justify-content-between align-items-center small mb-1";
+                const strong = document.createElement("strong");
+                strong.className = "text-dark";
+                strong.textContent = `${m.sender_name} (${m.sender_email})`;
+                const ts = document.createElement("span");
+                ts.className = "text-muted";
+                ts.textContent = new Date(m.created_at).toLocaleString();
+                hdr.append(strong, ts);
+
+                const body = document.createElement("div");
+                body.className = "text-body";
+                body.style.whiteSpace = "pre-wrap";
+                body.textContent = m.body;
+
+                card.append(hdr, body);
+                box.appendChild(card);
+            });
+            box.scrollTop = box.scrollHeight;
+        } catch {
+            // Silent ignore on transient poll network error
+        }
+    }
+
+    btn.addEventListener("click", loadMessages);
+})();
+</script>
+{% endif %}
+{% endblock %}

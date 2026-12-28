@@ -55,6 +55,7 @@ from .models import (
     Group,
     GroupInvitation,
     GroupMembership,
+    GroupMessage,
     GroupWallet,
     Notification,
     PaymentRequest,
@@ -81,7 +82,9 @@ from .services import (
     get_group_wallet_summary,
     invite_member_to_group,
     join_group_by_code,
+    list_group_messages,
     mark_notifications_read_for_user,
+    post_group_message,
     process_due_recurring_payments,
     regenerate_invitation_code,
     reject_contribution_request,
@@ -498,6 +501,8 @@ def user_dashboard(request):
                     return redirect(f"{reverse('core:group-dashboard')}?group={joined.group_id}")
                 except (ValidationError, PermissionDenied) as exc:
                     messages.error(request, '; '.join(exc.messages) if hasattr(exc, 'messages') else str(exc))
+            else:
+                messages.error(request, 'Please enter a valid group invitation code.')
         elif action in ('approve_payment', 'reject_payment'):
             pay_req = _get_object_or_404_uuid(PaymentRequest, request.POST.get('payment_request_id'))
             try:
@@ -606,6 +611,8 @@ def group_dashboard(request):
                     invite_form = InviteMemberForm()
                 except (PermissionDenied, ValidationError) as exc:
                     messages.error(request, str(exc))
+            else:
+                messages.error(request, 'Please provide a valid email address and role for the invitation.')
         elif action == 'regenerate_code':
             try:
                 new_code = regenerate_invitation_code(group=active_group, actor=request.user)
@@ -845,6 +852,7 @@ def group_admin_controls_view(request):
                 except (PermissionDenied, ValidationError) as exc:
                     messages.error(request, str(exc))
                 return redirect(redirect_url)
+            messages.error(request, 'Please check member payment control inputs.')
 
         elif action == 'toggle_group_freeze':
             try:
@@ -953,6 +961,8 @@ def shared_wallet(request):
                 return redirect(f"{reverse('core:shared-wallet')}?group={active_group.id}")
             except (DuplicateTransactionError, ValidationError) as exc:
                 messages.error(request, str(exc))
+        else:
+            messages.error(request, 'Please enter a valid positive deposit amount and payment method.')
 
     wallet_summary = None
     wallet_transactions = []
@@ -1054,6 +1064,8 @@ def contributions_view(request):
                     return redirect(f"{reverse('core:contributions')}?group={active_group.id}")
                 except (DuplicateTransactionError, ValidationError) as exc:
                     messages.error(request, str(exc))
+            else:
+                messages.error(request, 'Please enter a valid positive contribution amount and payment method.')
 
         elif action in ('approve_contribution', 'reject_contribution'):
             contrib = get_object_or_404(
@@ -1612,7 +1624,7 @@ def transaction_history(request):
     )
 
     tx_rows = []
-    for tx in page_obj.object_list:
+    for tx in page_obj.object_list.select_related('reversal_entry'):
         paid_by = (
             tx.initiated_by.profile.full_name
             if hasattr(tx.initiated_by, 'profile') and tx.initiated_by.profile.full_name
@@ -1620,7 +1632,7 @@ def transaction_history(request):
         )
         paid_to = tx.counterparty_name or f'{tx.group.name} (Shared Wallet)'
         reason_text = tx.reason_label or tx.get_transaction_type_display()
-        has_reversal = Transaction.objects.filter(reversed_transaction=tx).exists()
+        has_reversal = getattr(tx, 'reversal_entry', None) is not None
         can_reverse = (
             tx.group_id in admin_group_ids
             and tx.status == Transaction.Status.SETTLED
@@ -2343,4 +2355,41 @@ def health_check(request):
             'real_money_payments_enabled': getattr(settings, 'REAL_MONEY_PAYMENTS_ENABLED', False),
         },
         status=http_status,
+    )
+
+
+@verified_login_required
+@rate_limit_post('group_chat', limit=30, window_seconds=60)
+def group_chat_view(request):
+    """Render and handle member communication chat within an authorized shared group."""
+    memberships = _get_user_memberships(request.user)
+    active_group, my_membership = _resolve_active_group(request, memberships)
+
+    if request.method == 'POST' and active_group:
+        try:
+            post_group_message(
+                group=active_group,
+                sender=request.user,
+                body=request.POST.get('body', ''),
+            )
+            messages.success(request, 'Message sent to group chat.')
+        except (PermissionDenied, ValidationError) as exc:
+            messages.error(request, '; '.join(exc.messages) if hasattr(exc, 'messages') else str(exc))
+        return redirect(f"{reverse('core:group-chat')}?group={active_group.id}")
+
+    chat_messages = (
+        list_group_messages(group=active_group, viewer=request.user, limit=60)
+        if active_group
+        else []
+    )
+    return render(
+        request,
+        'core/group_chat.html',
+        {
+            'active_page': 'chat',
+            'memberships': memberships,
+            'active_group': active_group,
+            'my_membership': my_membership,
+            'chat_messages': chat_messages,
+        },
     )

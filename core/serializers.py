@@ -4,6 +4,7 @@ from .models import (
     ContributionRequest,
     Group,
     GroupMembership,
+    GroupMessage,
     GroupWallet,
     Notification,
     PaymentRequest,
@@ -73,6 +74,13 @@ class GroupSerializer(serializers.ModelSerializer):
     def get_my_role(self, obj):
         request = self.context.get('request')
         if not request or not request.user.is_authenticated:
+            return None
+        # Use prefetched memberships when available to avoid N+1 queries on lists.
+        cache_dict = getattr(obj, '_prefetched_objects_cache', {})
+        if 'memberships' in cache_dict:
+            for m in cache_dict['memberships']:
+                if m.user_id == request.user.id and m.status == GroupMembership.Status.ACTIVE:
+                    return m.role
             return None
         membership = obj.memberships.filter(
             user=request.user,
@@ -242,3 +250,18 @@ class RecurringPaymentSerializer(serializers.ModelSerializer):
             'executions',
             'created_at',
         )
+
+
+class GroupMessageSerializer(serializers.ModelSerializer):
+    sender_email = serializers.EmailField(source='sender.email', read_only=True)
+    sender_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = GroupMessage
+        fields = ('id', 'group', 'sender_email', 'sender_name', 'body', 'created_at')
+
+    def get_sender_name(self, obj):
+        profile = getattr(obj.sender, 'profile', None)
+        if profile and profile.full_name:
+            return profile.full_name
+        return obj.sender.get_full_name() or obj.sender.email

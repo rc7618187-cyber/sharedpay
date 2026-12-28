@@ -1065,3 +1065,30 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f'[{self.created_at}] {self.action} ({self.target_model}:{self.target_id})'
+
+
+class GroupMessage(models.Model):
+    """Persistent, group-scoped discussion message between active group members."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    group = models.ForeignKey(
+        Group,
+        on_delete=models.CASCADE,
+        related_name='chat_messages',
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='sent_group_messages',
+    )
+    body = models.TextField(max_length=1000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+        indexes = [
+            models.Index(fields=['group', '-created_at'], name='idx_chat_group_created'),
+        ]
+
+    def __str__(self):
+        return f'{self.sender} in {self.group.name} ({self.created_at:%Y-%m-%d %H:%M})'

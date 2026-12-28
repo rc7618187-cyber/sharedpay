@@ -56,6 +56,12 @@ h1, h2, h3, h4, h5, h6, .sv-heading {
     border-color: var(--sv-navy-800);
     color: #ffffff;
 }
+.btn-sv-primary:focus-visible,
+.btn-sv-emerald:focus-visible,
+.sv-nav-link:focus-visible {
+    outline: 3px solid rgba(16, 185, 129, 0.65);
+    outline-offset: 2px;
+}
 
 .btn-sv-emerald {
     background-color: var(--sv-emerald);
@@ -101,11 +107,11 @@ h1, h2, h3, h4, h5, h6, .sv-heading {
 }
 
 .sv-nav-label {
-    font-size: 0.7rem;
+    font-size: 0.72rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: rgba(255, 255, 255, 0.48);
+    color: rgba(255, 255, 255, 0.72);
 }
 
 .sv-nav-link {
