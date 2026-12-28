@@ -3724,8 +3724,14 @@ class VercelReadinessTests(TestCase):
         from api.wsgi import app as vercel_app
 
         self.assertIsNotNone(vercel_app)
+        self.assertEqual(settings.WSGI_APPLICATION, 'config.wsgi.application')
+        req_bytes = (Path(settings.BASE_DIR) / 'requirements.txt').read_bytes()
+        self.assertFalse(req_bytes.startswith((b'\xff\xfe', b'\xfe\xff', b'\xef\xbb\xbf')))
+        self.assertIn(b'Django==', req_bytes)
+
         vercel_cfg = json.loads((Path(settings.BASE_DIR) / 'vercel.json').read_text(encoding='utf-8'))
-        self.assertEqual(vercel_cfg['rewrites'][0]['destination'], '/api/wsgi')
+        self.assertNotIn('rewrites', vercel_cfg)
+        self.assertEqual(vercel_cfg['crons'][0]['path'], '/api/cron/process-recurring/')
 
         cron_url = reverse('core:api-cron-process-recurring')
         # Unauthenticated / missing CRON_SECRET rejected with 403
