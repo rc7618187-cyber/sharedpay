@@ -4550,6 +4550,7 @@ class FeatureBacklogVerificationTests(TestCase):
         html_res = self.client.get(f"{reverse('core:analytics')}?group={group.id}")
         self.assertEqual(html_res.status_code, 200)
         self.assertContains(html_res, 'Equal expense share per active member')
+        self.assertContains(html_res, 'Equalization Settle-Up Plan (Who Owes Whom)')
         self.assertContains(html_res, '100.00 USD')
         self.assertContains(html_res, 'Ahead')
 
@@ -4557,8 +4558,158 @@ class FeatureBacklogVerificationTests(TestCase):
         self.assertEqual(api_res.status_code, 200)
         payload = api_res.json()
         self.assertEqual(payload['fair_share_per_member'], '100.0000')
+        self.assertEqual(len(payload['settlement_plan']), 1)
+        self.assertEqual(payload['settlement_plan'][0]['from_email'], self.member.email)
+        self.assertEqual(payload['settlement_plan'][0]['to_email'], self.owner.email)
+        self.assertEqual(payload['settlement_plan'][0]['amount'], '100.00')
         by_email = {row['email']: row for row in payload['member_breakdown']}
         self.assertEqual(by_email[self.owner.email]['split_balance'], '200.0000')
         self.assertEqual(by_email[self.owner.email]['split_status'], 'Ahead')
         self.assertEqual(by_email[self.member.email]['split_balance'], '0.0000')
         self.assertEqual(by_email[self.member.email]['split_status'], 'Even')
+
+    def test_individual_transaction_pdf_receipt_download_and_rbac(self):
+        from core.services import deposit_to_group_wallet
+
+        group = create_group_with_wallet(owner=self.owner, name='Receipt Vault')
+        contrib = deposit_to_group_wallet(
+            group=group, user=self.owner, amount='150.00', idempotency_key='rcpt-dep-1'
+        )
+        tx = contrib.transaction
+
+        # Non-member cannot download PDF receipt -> 403 Forbidden
+        self.client.force_login(self.viewer)
+        forbidden = self.client.get(reverse('core:transaction-receipt-pdf', kwargs={'tx_id': tx.id}))
+        self.assertEqual(forbidden.status_code, 403)
+
+        # Group member downloads valid PDF receipt
+        self.client.force_login(self.owner)
+        ok = self.client.get(reverse('core:transaction-receipt-pdf', kwargs={'tx_id': tx.id}))
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok['Content-Type'], 'application/pdf')
+        self.assertIn(f'sharepay-receipt-{tx.reference_code}.pdf', ok['Content-Disposition'])
+        self.assertTrue(ok.content.startswith(b'%PDF-'))
+
+    def test_invitation_revocation_via_web_and_api_blocks_token_acceptance(self):
+        from core.models import GroupInvitation
+        from core.services import invite_member_to_group
+
+        group = create_group_with_wallet(owner=self.owner, name='Invite Revoke Pool')
+        inv1 = invite_member_to_group(
+            group=group,
+            invited_by=self.owner,
+            invited_email=self.member.email,
+            assigned_role=GroupMembership.Role.MEMBER,
+        )
+
+        # Unrelated user cannot revoke invitation
+        self.client.force_login(self.viewer)
+        res_403 = self.client.post(
+            reverse('core:api-revoke-invitation', kwargs={'group_id': group.id, 'invitation_id': inv1.id})
+        )
+        self.assertEqual(res_403.status_code, 403)
+
+        # Owner revokes inv1 via Web UI
+        self.client.force_login(self.owner)
+        web_res = self.client.post(
+            f"{reverse('core:group-dashboard')}?group={group.id}",
+            {'action': 'revoke_invitation', 'invitation_id': str(inv1.id)},
+        )
+        self.assertRedirects(web_res, f"{reverse('core:group-dashboard')}?group={group.id}")
+        inv1.refresh_from_db()
+        self.assertEqual(inv1.status, GroupInvitation.Status.REVOKED)
+
+        # Invited user cannot join using revoked invitation link
+        self.client.force_login(self.member)
+        self.client.get(reverse('core:accept-invite', kwargs={'token': inv1.token}))
+        self.assertFalse(
+            GroupMembership.objects.filter(
+                group=group, user=self.member, status=GroupMembership.Status.ACTIVE
+            ).exists()
+        )
+
+        # Owner revokes second invitation via DRF API
+        inv2 = invite_member_to_group(
+            group=group,
+            invited_by=self.owner,
+            invited_email=self.member.email,
+            assigned_role=GroupMembership.Role.VIEWER,
+        )
+        self.client.force_login(self.owner)
+        api_ok = self.client.post(
+            reverse('core:api-revoke-invitation', kwargs={'group_id': group.id, 'invitation_id': inv2.id})
+        )
+        self.assertEqual(api_ok.status_code, 200)
+        self.assertEqual(api_ok.json()['status'], GroupInvitation.Status.REVOKED)
+
+    def test_session_revocation_password_errors_and_reset_invalidation(self):
+        from django.contrib.auth.tokens import default_token_generator
+        from django.test import Client
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        client_a = Client()
+        client_b = Client()
+        client_a.force_login(self.owner)
+        client_b.force_login(self.owner)
+        self.assertEqual(client_b.get(reverse('core:user-dashboard')).status_code, 200)
+
+        # Password error feedback on wrong current password & mismatch
+        bad_pwd = client_a.post(
+            reverse('core:profile'),
+            {
+                'action': 'update_password',
+                'current_password': 'WrongPassword!1',
+                'new_password': 'NewStrongPass#2026',
+                'confirm_new_password': 'MismatchPass#2026',
+            },
+        )
+        self.assertEqual(bad_pwd.status_code, 200)
+        self.assertContains(bad_pwd, 'Current password is incorrect')
+        self.assertContains(bad_pwd, 'New passwords do not match')
+
+        # Client A revokes other active sessions
+        rev_res = client_a.post(reverse('core:profile'), {'action': 'revoke_other_sessions'})
+        self.assertRedirects(rev_res, reverse('core:profile'))
+        self.assertEqual(client_a.get(reverse('core:user-dashboard')).status_code, 200)
+        # Client B must now be redirected to login
+        self.assertEqual(client_b.get(reverse('core:user-dashboard')).status_code, 302)
+
+        # Password reset automatically revokes prior sessions too
+        uidb64 = urlsafe_base64_encode(force_bytes(self.owner.pk))
+        token = default_token_generator.make_token(self.owner)
+        reset_client = Client()
+        reset_res = reset_client.post(
+            reverse('core:reset-password', kwargs={'uidb64': uidb64, 'token': token}),
+            {
+                'new_password': 'BrandNewStrong#2026!',
+                'confirm_password': 'BrandNewStrong#2026!',
+            },
+        )
+        self.assertRedirects(reset_res, reverse('core:login'))
+        self.assertEqual(client_a.get(reverse('core:user-dashboard')).status_code, 302)
+
+    def test_cache_control_health_latency_and_branded_400_template(self):
+        from django.template.loader import render_to_string
+
+        health = self.client.get(reverse('core:api-health'))
+        self.assertEqual(health.status_code, 200)
+        payload = health.json()
+        self.assertEqual(payload['status'], 'ok')
+        self.assertIsInstance(payload['db_latency_ms'], (int, float))
+        self.assertGreaterEqual(payload['db_latency_ms'], 0)
+
+        self.client.force_login(self.owner)
+        dash = self.client.get(reverse('core:user-dashboard'))
+        self.assertEqual(dash.status_code, 200)
+        self.assertIn('no-store', dash.get('Cache-Control', ''))
+        self.assertEqual(dash.get('Pragma'), 'no-cache')
+        self.assertContains(dash, 'Recent Activity Timeline')
+
+        api_grp = self.client.get(reverse('core:api-groups'))
+        self.assertEqual(api_grp.status_code, 200)
+        self.assertIn('no-store', api_grp.get('Cache-Control', ''))
+
+        err_400 = render_to_string('400.html')
+        self.assertIn('400', err_400)
+        self.assertIn('SharePay', err_400)

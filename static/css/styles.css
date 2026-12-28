@@ -315,3 +315,11 @@ select.form-select::picker-icon {
     align-items: center;
     justify-content: center;
 }
+
+.modal {
+    z-index: 1065;
+}
+
+.modal-content {
+    background-color: #ffffff !important;
+}

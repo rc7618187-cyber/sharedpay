@@ -16,6 +16,7 @@ from .models import (
     AuditLog,
     ContributionRequest,
     Group,
+    GroupInvitation,
     GroupMembership,
     Notification,
     PaymentRequest,
@@ -58,6 +59,7 @@ from .services import (
     reject_payment_request,
     remove_group_member,
     reverse_settled_transaction,
+    revoke_group_invitation,
     set_contribution_approval_required,
     set_member_payment_controls,
     submit_payment_request,
@@ -169,6 +171,21 @@ def api_regenerate_invite_code(request, group_id):
     except PermissionDenied as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     return Response({'invitation_code': new_code})
+
+
+@api_view(['POST'])
+@permission_classes([IsVerifiedAuthenticated])
+def api_revoke_invitation(request, group_id, invitation_id):
+    """Revoke a pending GroupInvitation link (Owner/Admin only)."""
+    group = get_object_or_404(Group, pk=group_id)
+    invitation = get_object_or_404(GroupInvitation, pk=invitation_id, group=group)
+    try:
+        revoked = revoke_group_invitation(group=group, actor=request.user, invitation=invitation)
+    except PermissionDenied as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except ValidationError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'id': str(revoked.id), 'status': revoked.status})
 
 
 @api_view(['POST'])
@@ -858,6 +875,13 @@ def api_group_analytics(request, group_id):
             'reserved_balance': f"{report['reserved_balance']:.4f}",
             'pending_balance': f"{report['pending_balance']:.4f}",
             'fair_share_per_member': f"{report['fair_share_per_member']:.4f}",
+            'settlement_plan': [
+                {
+                    **step,
+                    'amount': f"{step['amount']:.2f}",
+                }
+                for step in report['settlement_plan']
+            ],
             'selected_month_contributions': f"{report['selected_month_contributions']:.4f}",
             'selected_month_expenses': f"{report['selected_month_expenses']:.4f}",
             'member_breakdown': [

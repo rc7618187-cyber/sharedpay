@@ -96,6 +96,8 @@ from .services import (
     reject_payment_request,
     remove_group_member,
     reverse_settled_transaction,
+    revoke_group_invitation,
+    revoke_other_user_sessions,
     send_upcoming_recurring_payment_notifications,
     set_contribution_approval_required,
     set_member_payment_controls,
@@ -497,17 +499,20 @@ def reset_password_view(request, uidb64, token):
         )
 
     form = ResetPasswordForm(user=user, data=request.POST or None)
-    if request.method == 'POST' and form.is_valid():
-        form.save()
-        AuditLog.objects.create(
-            actor=user,
-            action='PASSWORD_RESET_COMPLETED',
-            target_model='User',
-            target_id=str(user.id),
-            ip_address=_get_client_ip(request),
-        )
-        messages.success(request, 'Your password has been reset. You may now sign in.')
-        return redirect('core:login')
+    if request.method == 'POST':
+        if form.is_valid():
+            form.save()
+            revoke_other_user_sessions(user=user)
+            AuditLog.objects.create(
+                actor=user,
+                action='PASSWORD_RESET_COMPLETED',
+                target_model='User',
+                target_id=str(user.id),
+                ip_address=_get_client_ip(request),
+            )
+            messages.success(request, 'Your password has been reset. You may now sign in.')
+            return redirect('core:login')
+        messages.error(request, 'Password reset failed. Please review the highlighted errors below.')
 
     return render(
         request,
@@ -556,6 +561,7 @@ def accept_invite_view(request, token):
 
 
 @verified_login_required
+@rate_limit_post('dashboard_web', limit=40, window_seconds=60)
 def user_dashboard(request):
     """Render and handle actions on the User Dashboard from PostgreSQL."""
     memberships = _get_user_memberships(request.user)
@@ -638,6 +644,11 @@ def user_dashboard(request):
         .order_by('-created_at')[:10]
     )
     unread_notifications = Notification.objects.filter(recipient=request.user, is_read=False)[:5]
+    recent_timeline = (
+        Transaction.objects.filter(group_id__in=group_ids)
+        .select_related('group', 'initiated_by')
+        .order_by('-created_at')[:6]
+    )
 
     return render(
         request,
@@ -652,11 +663,13 @@ def user_dashboard(request):
             'group_form': group_form,
             'join_form': join_form,
             'unread_notifications': unread_notifications,
+            'recent_timeline': recent_timeline,
         },
     )
 
 
 @verified_login_required
+@rate_limit_post('group_web', limit=40, window_seconds=60)
 def group_dashboard(request):
     """Render and manage a specific Group, its members, invitations, and spending rules."""
     memberships = _get_user_memberships(request.user)
@@ -714,6 +727,22 @@ def group_dashboard(request):
                 messages.success(request, f'Generated new group invitation code: {new_code}')
                 return redirect(f"{reverse('core:group-dashboard')}?group={active_group.id}")
             except PermissionDenied as exc:
+                messages.error(request, str(exc))
+        elif action == 'revoke_invitation':
+            inv = _get_object_or_404_uuid(
+                GroupInvitation,
+                request.POST.get('invitation_id'),
+                group=active_group,
+            )
+            try:
+                revoked = revoke_group_invitation(
+                    group=active_group,
+                    actor=request.user,
+                    invitation=inv,
+                )
+                messages.warning(request, f'Revoked pending invitation for {revoked.invited_email}.')
+                return redirect(f"{reverse('core:group-dashboard')}?group={active_group.id}")
+            except (PermissionDenied, ValidationError) as exc:
                 messages.error(request, str(exc))
         elif action == 'assign_admin':
             target_membership = _get_object_or_404_uuid(
@@ -1788,6 +1817,7 @@ def transaction_history(request):
                 'after': f'{tx.balance_after:.2f} {tx.currency}',
                 'idempotency': tx.idempotency_key,
                 'status': tx.get_status_display(),
+                'receipt_url': reverse('core:transaction-receipt-pdf', kwargs={'tx_id': tx.id}),
             }
         )
         tx_rows.append(
@@ -1950,6 +1980,94 @@ def export_transactions_pdf(request):
     buf.seek(0)
     response = HttpResponse(buf.getvalue(), content_type='application/pdf')
     response['Content-Disposition'] = 'attachment; filename="sharepay-ledger.pdf"'
+    return response
+
+
+@verified_login_required
+def export_transaction_receipt_pdf(request, tx_id):
+    """Generate an individual SharePay PDF ledger receipt for an authorized group member."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    tx = get_object_or_404(
+        Transaction.objects.select_related('group', 'initiated_by', 'initiated_by__profile', 'approved_by'),
+        pk=tx_id,
+    )
+    if not GroupMembership.objects.filter(
+        group=tx.group,
+        user=request.user,
+        status=GroupMembership.Status.ACTIVE,
+    ).exists():
+        raise PermissionDenied('You do not have permission to download this transaction receipt.')
+
+    paid_by = (
+        tx.initiated_by.profile.full_name
+        if hasattr(tx.initiated_by, 'profile') and tx.initiated_by.profile.full_name
+        else tx.initiated_by.email
+    )
+    paid_to = tx.counterparty_name or f'{tx.group.name} (Shared Wallet)'
+    reason_text = tx.reason_label or tx.get_transaction_type_display()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=36, rightMargin=36, topMargin=36, bottomMargin=36)
+    styles = getSampleStyleSheet()
+    elements = [
+        Paragraph('SharePay — Official Demo Transaction Receipt', styles['Title']),
+        Paragraph('Share Money. Manage Together.', styles['Normal']),
+        Spacer(1, 14),
+    ]
+
+    rows = [
+        ['Field', 'Verified Ledger Value'],
+        ['Receipt / Reference ID', tx.reference_code],
+        ['Shared Account Group', tx.group.name],
+        ['Transaction Type', tx.get_transaction_type_display()],
+        ['Status', tx.get_status_display()],
+        ['Amount', f'{tx.amount:.2f} {tx.currency} ({tx.get_direction_display()})'],
+        ['Paid By', f'{paid_by} ({tx.initiated_by.email})'],
+        ['Paid To / Counterparty', paid_to],
+        ['Reason Category', reason_text],
+        ['Description', tx.description],
+        ['Balance Before', f'{tx.balance_before:.2f} {tx.currency}'],
+        ['Balance After', f'{tx.balance_after:.2f} {tx.currency}'],
+        ['Approved By', tx.approved_by.email if tx.approved_by else 'Auto / N/A'],
+        ['Created At (UTC)', tx.created_at.strftime('%Y-%m-%d %H:%M:%S UTC')],
+        ['Settled At (UTC)', tx.settled_at.strftime('%Y-%m-%d %H:%M:%S UTC') if tx.settled_at else 'Pending'],
+        ['Idempotency Key', tx.idempotency_key],
+    ]
+
+    table = Table(rows, colWidths=[160, 355])
+    table.setStyle(
+        TableStyle(
+            [
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#0B1F3A')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTNAME', (0, 1), (0, -1), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 9),
+                ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#CBD5E1')),
+                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F8FAFC')]),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('TOPPADDING', (0, 0), (-1, -1), 6),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    elements.append(table)
+    elements.append(Spacer(1, 16))
+    elements.append(
+        Paragraph(
+            'Simulated Demo Ledger Notice: This SharePay receipt reflects simulated demo funds only and is an immutable ledger record.',
+            styles['Italic'],
+        )
+    )
+    doc.build(elements)
+
+    buf.seek(0)
+    response = HttpResponse(buf.getvalue(), content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="sharepay-receipt-{tx.reference_code}.pdf"'
     return response
 
 
@@ -2449,6 +2567,20 @@ def _render_profile_management(request, target_user, redirect_url):
             messages.warning(request, 'Two-Factor Authentication has been disabled for your account.')
             return redirect(redirect_url)
 
+        elif action == 'revoke_other_sessions':
+            if not is_self:
+                raise PermissionDenied('Only the account owner can revoke their active sessions.')
+            revoked_count = revoke_other_user_sessions(
+                user=target_user,
+                current_session_key=request.session.session_key,
+                actor=request.user,
+            )
+            messages.success(
+                request,
+                f'Revoked {revoked_count} other active browser session(s). Your current session stays active.',
+            )
+            return redirect(redirect_url)
+
         elif action == 'update_password':
             if not is_self:
                 raise PermissionDenied('Only the account owner can change their password here.')
@@ -2457,15 +2589,24 @@ def _render_profile_management(request, target_user, redirect_url):
                 target_user.set_password(password_form.cleaned_data['new_password'])
                 target_user.save(update_fields=['password', 'updated_at'])
                 update_session_auth_hash(request, target_user)
+                revoked_count = 0
+                if request.POST.get('revoke_others') in ('on', 'true', '1'):
+                    revoked_count = revoke_other_user_sessions(
+                        user=target_user,
+                        current_session_key=request.session.session_key,
+                        actor=request.user,
+                    )
                 AuditLog.objects.create(
                     actor=request.user,
                     action='PASSWORD_CHANGED',
                     target_model='User',
                     target_id=str(target_user.id),
+                    after_state={'revoked_other_sessions': revoked_count},
                     ip_address=_get_client_ip(request),
                 )
                 messages.success(request, 'Your password has been updated.')
                 return redirect(redirect_url)
+            messages.error(request, 'Password update failed. Please review the highlighted errors below.')
 
     mfa_uri = (
         get_totp_uri(target_user, target_user.mfa_secret)
@@ -2536,6 +2677,7 @@ def health_check(request):
     """Verify Django REST Framework and database connectivity without leaking internals."""
     db_status = 'connected'
     http_status = status.HTTP_200_OK
+    t0 = time.perf_counter()
 
     try:
         with connections['default'].cursor() as cursor:
@@ -2543,12 +2685,15 @@ def health_check(request):
     except OperationalError:
         db_status = 'unavailable'
         http_status = status.HTTP_503_SERVICE_UNAVAILABLE
+    db_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     return Response(
         {
+            'status': 'ok' if db_status == 'connected' else 'degraded',
             'service': 'sharepay-platform',
             'framework': 'django-rest-framework',
             'database_status': db_status,
+            'db_latency_ms': db_latency_ms,
             'demo_money_only': getattr(settings, 'DEMO_MONEY_ONLY', True),
             'real_money_payments_enabled': getattr(settings, 'REAL_MONEY_PAYMENTS_ENABLED', False),
         },

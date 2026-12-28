@@ -1469,6 +1469,66 @@ def invite_member_to_group(*, group, invited_by, invited_email, assigned_role=Gr
 
 
 @transaction.atomic
+def revoke_group_invitation(*, group, actor, invitation):
+    """Revoke a PENDING GroupInvitation so its link can no longer admit members."""
+    _assert_active_contributor(
+        group,
+        actor,
+        {GroupMembership.Role.OWNER, GroupMembership.Role.ADMIN},
+    )
+    inv = GroupInvitation.objects.select_for_update().get(pk=invitation.pk)
+    if inv.group_id != group.id:
+        raise ValidationError('Invitation does not belong to this group.')
+    if inv.status != GroupInvitation.Status.PENDING:
+        raise ValidationError('Only pending invitations can be revoked.')
+
+    inv.status = GroupInvitation.Status.REVOKED
+    inv.responded_at = timezone.now()
+    inv.save(update_fields=['status', 'responded_at'])
+
+    AuditLog.objects.create(
+        actor=actor,
+        group=group,
+        action='INVITATION_REVOKED',
+        target_model='GroupInvitation',
+        target_id=str(inv.id),
+        after_state={'invited_email': inv.invited_email, 'status': inv.status},
+    )
+    return inv
+
+
+def revoke_other_user_sessions(*, user, current_session_key=None, actor=None):
+    """Invalidate all active database-backed sessions for user except current_session_key."""
+    from django.contrib.sessions.models import Session
+
+    revoked_keys = []
+    target_uid = str(user.pk)
+    now = timezone.now()
+    for sess in Session.objects.filter(expire_date__gt=now).iterator():
+        if current_session_key and sess.session_key == current_session_key:
+            continue
+        try:
+            decoded = sess.get_decoded()
+        except Exception:
+            continue
+        if str(decoded.get('_auth_user_id', '')) == target_uid:
+            revoked_keys.append(sess.session_key)
+
+    revoked_count = 0
+    if revoked_keys:
+        revoked_count, _ = Session.objects.filter(session_key__in=revoked_keys).delete()
+
+    AuditLog.objects.create(
+        actor=actor or user,
+        action='OTHER_SESSIONS_REVOKED',
+        target_model='User',
+        target_id=target_uid,
+        after_state={'revoked_count': revoked_count},
+    )
+    return revoked_count
+
+
+@transaction.atomic
 def join_group_by_code(*, invitation_code, user):
     """Join an active Group using its unique invitation code, enforcing 10-20 member capacity."""
     code = (invitation_code or '').strip().upper()
@@ -2961,6 +3021,9 @@ def get_group_analytics_report(*, group, user, report_month=None, require_admin=
     equal_expense_share = (
         wallet_summary['total_expenses'] / Decimal(member_count)
     ).quantize(Decimal('0.0001'))
+    equal_contrib_share = (
+        wallet_summary['total_contributions'] / Decimal(member_count)
+    ).quantize(Decimal('0.0001'))
 
     member_breakdown = []
     for m in active_memberships:
@@ -2992,6 +3055,42 @@ def get_group_analytics_report(*, group, user, report_month=None, require_admin=
                 'split_status': split_status,
             }
         )
+
+    # Greedy minimal-transfer settle-up plan to equalize active member contributions
+    debtors = []
+    creditors = []
+    for row in member_breakdown:
+        diff = (row['contributions'] - equal_contrib_share).quantize(Decimal('0.01'))
+        if diff <= Decimal('-0.01'):
+            debtors.append({'row': row, 'rem': -diff})
+        elif diff >= Decimal('0.01'):
+            creditors.append({'row': row, 'rem': diff})
+    debtors.sort(key=lambda x: x['rem'], reverse=True)
+    creditors.sort(key=lambda x: x['rem'], reverse=True)
+
+    settlement_plan = []
+    d_idx, c_idx = 0, 0
+    while d_idx < len(debtors) and c_idx < len(creditors):
+        d = debtors[d_idx]
+        c = creditors[c_idx]
+        amt = min(d['rem'], c['rem']).quantize(Decimal('0.01'))
+        if amt >= Decimal('0.01'):
+            settlement_plan.append(
+                {
+                    'from_name': d['row']['name'],
+                    'from_email': d['row']['email'],
+                    'to_name': c['row']['name'],
+                    'to_email': c['row']['email'],
+                    'amount': amt,
+                    'currency': wallet_summary['currency'],
+                }
+            )
+        d['rem'] -= amt
+        c['rem'] -= amt
+        if d['rem'] < Decimal('0.01'):
+            d_idx += 1
+        if c['rem'] < Decimal('0.01'):
+            c_idx += 1
 
     # Monthly series (6-month rolling window ending at report_month)
     window_start = month_start_date - relativedelta(months=5)
@@ -3139,6 +3238,7 @@ def get_group_analytics_report(*, group, user, report_month=None, require_admin=
         'pending_balance': wallet_summary['pending_balance'],
         'wallet_balance': wallet_summary['wallet_balance'],
         'fair_share_per_member': equal_expense_share,
+        'settlement_plan': settlement_plan,
         'member_breakdown': member_breakdown,
         'monthly_series': monthly_series,
         'expense_categories': expense_categories,

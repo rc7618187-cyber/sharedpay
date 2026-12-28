@@ -197,9 +197,19 @@
                 <div class="fw-semibold small">{{ inv.invited_email }}</div>
                 <small class="text-muted">Role: {{ inv.assigned_role }} &middot; Expires {{ inv.expires_at|date:"M d, Y" }}</small>
             </div>
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-copy-text="{{ request.scheme }}://{{ request.get_host }}{% url 'core:accept-invite' inv.token %}" data-copy-label="Invite URL">
-                Copy Invite Link
-            </button>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-copy-text="{{ request.scheme }}://{{ request.get_host }}{% url 'core:accept-invite' inv.token %}" data-copy-label="Invite URL">
+                    Copy Invite Link
+                </button>
+                {% if can_manage_group %}
+                <form method="post" action="{% url 'core:group-dashboard' %}?group={{ active_group.id }}" class="d-inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="revoke_invitation">
+                    <input type="hidden" name="invitation_id" value="{{ inv.id }}">
+                    <button type="submit" class="btn btn-sm btn-outline-danger">Revoke</button>
+                </form>
+                {% endif %}
+            </div>
         </div>
         {% endfor %}
     </div>

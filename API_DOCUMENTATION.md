@@ -24,6 +24,7 @@
 | `POST` | `/api/groups/` | Authenticated | Create a new group (`max_members` `2–10`, default `10`) + wallet + spending limit. |
 | `POST` | `/api/groups/join/` | Authenticated | Join an active group using `invitation_code` (blocks `SUSPENDED` self-rejoin & enforces `<= 10` capacity). |
 | `POST` | `/api/groups/<uuid:group_id>/regenerate-code/` | `OWNER`, `ADMIN` | Generate a new invitation code. |
+| `POST` | `/api/groups/<uuid:group_id>/invitations/<uuid:invitation_id>/revoke/` | `OWNER`, `ADMIN` | Revoke a pending group invitation link cleanly. |
 | `POST` | `/api/groups/<uuid:group_id>/members/<uuid:membership_id>/role/` | `OWNER`, `ADMIN` | Update member role (`MEMBER`, `ADMIN`, `VIEWER`). |
 | `POST` | `/api/groups/<uuid:group_id>/members/<uuid:membership_id>/remove/` | `OWNER`, `ADMIN` | Suspend/remove a member cleanly. |
 
@@ -50,7 +51,7 @@
 
 - `GET`/`POST /api/groups/<uuid:group_id>/admin-controls/` & `/limits/` & `/members/<uuid:membership_id>/` & `/freeze/`
 - `GET`/`POST /api/groups/<uuid:group_id>/recurring-payments/`, `/run-due/`, `POST /api/recurring-payments/<uuid:recurring_id>/status/`
-- `GET /api/groups/<uuid:group_id>/analytics/`
+- `GET /api/groups/<uuid:group_id>/analytics/` — Includes `fair_share_per_member`, `settlement_plan` (minimal-transfer equalize plan), `member_breakdown`, and series.
 - `GET /api/notifications/`, `POST /api/notifications/mark-all-read/`, `POST /api/notifications/<uuid:notif_id>/read/`
 - `POST /api/groups/<uuid:group_id>/announcements/`
 - `GET`/`POST /api/groups/<uuid:group_id>/chat/` — Active-member group communication thread.

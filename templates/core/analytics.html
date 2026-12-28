@@ -173,6 +173,38 @@
     </div>
 </div>
 
+<!-- Settle-Up Plan (Who Owes Whom) -->
+<div class="sv-card p-4 mb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h2 class="h5 fw-bold mb-0">Equalization Settle-Up Plan (Who Owes Whom)</h2>
+            <small class="text-muted">Suggested transfers to balance total shared pool contributions across all active members</small>
+        </div>
+        <a href="{% url 'core:contributions' %}?group={{ active_group.id }}" class="btn btn-sm btn-outline-primary">
+            <i class="bi bi-piggy-bank me-1"></i>Record Contribution
+        </a>
+    </div>
+    {% if analytics.settlement_plan %}
+    <div class="row g-2">
+        {% for step in analytics.settlement_plan %}
+        <div class="col-md-6">
+            <div class="border rounded-3 p-3 d-flex justify-content-between align-items-center gap-2 bg-light">
+                <div class="min-w-0">
+                    <div class="fw-semibold text-truncate">{{ step.from_name }} <i class="bi bi-arrow-right text-muted mx-1"></i> {{ step.to_name }}</div>
+                    <small class="text-muted d-block text-truncate">{{ step.from_email }} &rarr; {{ step.to_email }}</small>
+                </div>
+                <span class="badge badge-soft-warning fs-6 tabular-nums">{{ step.amount|floatformat:2 }} {{ step.currency }}</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="alert alert-success small mb-0">
+        <i class="bi bi-check-circle-fill me-1"></i>All active group members are evenly balanced in pooled contributions!
+    </div>
+    {% endif %}
+</div>
+
 <!-- Upcoming Payments & Monthly Table -->
 <div class="row g-4">
     <div class="col-lg-7">

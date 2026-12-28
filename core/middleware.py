@@ -32,4 +32,11 @@ class SecurityHeadersMiddleware:
             response['Content-Security-Policy'] = csp
 
         response.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+
+        path = getattr(request, 'path', '') or ''
+        is_authenticated = bool(getattr(request, 'user', None) and request.user.is_authenticated)
+        is_private_api = path.startswith('/api/') and not path.startswith('/api/health/')
+        if not path.startswith('/static/') and (is_authenticated or is_private_api):
+            response.setdefault('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+            response.setdefault('Pragma', 'no-cache')
         return response

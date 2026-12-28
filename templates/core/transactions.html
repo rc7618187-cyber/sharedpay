@@ -194,7 +194,10 @@
                 </div>
                 <div class="d-flex justify-content-between"><span class="text-muted">Idempotency Key</span><code id="detailTxIdem"></code></div>
             </div>
-            <div class="modal-footer">
+            <div class="modal-footer justify-content-between">
+                <a id="detailTxReceiptBtn" href="#" class="btn btn-outline-danger">
+                    <i class="bi bi-filetype-pdf me-1"></i>Download PDF Receipt
+                </a>
                 <button type="button" class="btn btn-sv-primary" data-bs-dismiss="modal">Close</button>
             </div>
         </div>
@@ -254,6 +257,10 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("detailTxBefore").textContent = data.before;
         document.getElementById("detailTxAfter").textContent = data.after;
         document.getElementById("detailTxIdem").textContent = data.idempotency;
+        const receiptBtn = document.getElementById("detailTxReceiptBtn");
+        if (receiptBtn && data.receipt_url) {
+            receiptBtn.href = data.receipt_url;
+        }
         detailModal.show();
     }
 

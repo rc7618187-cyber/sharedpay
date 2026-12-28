@@ -189,6 +189,33 @@
                 </div>
             </div>
         </div>
+
+        <div class="sv-card p-4 mt-4">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <div>
+                    <h2 class="h6 fw-bold mb-0">Recent Activity Timeline</h2>
+                    <small class="text-muted">Latest ledger events across your shared groups</small>
+                </div>
+                <a href="{% url 'core:transactions' %}" class="small fw-semibold text-decoration-none">Timeline</a>
+            </div>
+            <div class="d-grid gap-2">
+                {% for ev in recent_timeline %}
+                <div class="border-start border-3 {% if ev.direction == 'CREDIT' %}border-success{% elif ev.direction == 'DEBIT' %}border-danger{% else %}border-info{% endif %} ps-3 py-1">
+                    <div class="d-flex justify-content-between align-items-center gap-2">
+                        <span class="small fw-semibold text-truncate">{{ ev.group.name }} &middot; {{ ev.reason_label|default:ev.get_transaction_type_display }}</span>
+                        <span class="small fw-bold tabular-nums {% if ev.direction == 'CREDIT' %}text-success{% elif ev.direction == 'DEBIT' %}text-danger{% endif %}">
+                            {% if ev.direction == 'CREDIT' %}+{% elif ev.direction == 'DEBIT' %}-{% endif %}{{ ev.amount|floatformat:2 }} {{ ev.currency }}
+                        </span>
+                    </div>
+                    <small class="text-muted d-block">{{ ev.initiated_by.email }} &middot; {{ ev.created_at|date:"M d, H:i" }}</small>
+                </div>
+                {% empty %}
+                <div class="text-muted small py-2 text-center border rounded-3 bg-light">
+                    No activity events recorded yet.
+                </div>
+                {% endfor %}
+            </div>
+        </div>
     </div>
 </div>
 

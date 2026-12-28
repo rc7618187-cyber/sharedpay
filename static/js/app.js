@@ -140,6 +140,14 @@
         });
     }
 
+    function hoistModalsToBody() {
+        document.querySelectorAll(".modal").forEach((modalEl) => {
+            if (modalEl.parentElement !== document.body) {
+                document.body.appendChild(modalEl);
+            }
+        });
+    }
+
     function showLoading() {
         const overlay = document.getElementById("spLoadingOverlay");
         if (overlay) {
@@ -156,6 +164,33 @@
         }
     }
 
+    function unlockSubmittingForms() {
+        document.querySelectorAll("form").forEach((form) => {
+            delete form.dataset.submitting;
+            form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((btn) => {
+                btn.disabled = false;
+                if (btn.dataset.origHtml) {
+                    btn.innerHTML = btn.dataset.origHtml;
+                    delete btn.dataset.origHtml;
+                }
+            });
+        });
+    }
+
+    function lockSubmittingForm(form, submitter) {
+        form.dataset.submitting = "true";
+        const buttons = form.querySelectorAll('button[type="submit"], input[type="submit"]');
+        buttons.forEach((btn) => {
+            if (btn.tagName === "BUTTON" && !btn.dataset.origHtml) {
+                btn.dataset.origHtml = btn.innerHTML;
+            }
+            if (submitter && btn === submitter && btn.tagName === "BUTTON" && !btn.classList.contains("btn-link")) {
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Processing...';
+            }
+            btn.disabled = true;
+        });
+    }
+
     window.SharePay = {
         showToast,
         showLoading,
@@ -165,25 +200,37 @@
         exportTableToCSV,
     };
 
-    window.addEventListener("pageshow", () => hideLoading());
+    window.addEventListener("pageshow", () => {
+        hideLoading();
+        unlockSubmittingForms();
+    });
 
     document.addEventListener("DOMContentLoaded", () => {
         hideLoading();
+        unlockSubmittingForms();
+        hoistModalsToBody();
         initPasswordToggles();
         initCopyButtons();
         initAutoSubmitSelects();
         document.querySelectorAll("form").forEach((form) => {
             form.addEventListener("submit", (event) => {
+                if (form.dataset.submitting === "true") {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    return;
+                }
                 if (form.classList.contains("needs-validation") && form.checkValidity && !form.checkValidity()) {
                     event.preventDefault();
                     event.stopPropagation();
                     form.classList.add("was-validated");
                     return;
                 }
-                // Defer loading overlay check until form-specific custom handlers finish.
+                const submitter = event.submitter || null;
+                // Defer lock/loading until any custom submit listener decides whether to preventDefault.
                 if ((form.method || "").toLowerCase() === "post") {
                     setTimeout(() => {
                         if (!event.defaultPrevented && (!form.checkValidity || form.checkValidity())) {
+                            lockSubmittingForm(form, submitter);
                             showLoading();
                         }
                     }, 0);
